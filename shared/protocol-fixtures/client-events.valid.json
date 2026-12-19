@@ -5,5 +5,9 @@
   { "type": "clear_conversation" },
   { "type": "select_model", "model": "qwen3:14b" },
   { "type": "select_model", "model": "hf.co/someone/Some-Model-GGUF:Q4_K_M" },
-  { "type": "set_voice", "enabled": false }
+  { "type": "set_voice", "enabled": false },
+  { "type": "user_audio", "mime": "audio/webm;codecs=opus", "audio": "GkXfo59ChoEBQveBAULygQRC" },
+  { "type": "user_audio", "mime": "audio/ogg", "audio": "T2dnUwACAAAA" },
+  { "type": "set_initiative", "enabled": true },
+  { "type": "user_activity", "active": false }
 ]

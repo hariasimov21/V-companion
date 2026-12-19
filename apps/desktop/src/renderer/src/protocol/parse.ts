@@ -7,6 +7,7 @@ import {
   type HistoryEntry,
   type PrivacySettings,
   type ServerEvent,
+  type WebSource,
 } from './types'
 
 type JsonObject = Record<string, unknown>
@@ -36,10 +37,17 @@ const isPrivacy = (value: unknown): value is PrivacySettings =>
   isObject(value) &&
   isBoolean(value['microphone_enabled']) &&
   isBoolean(value['camera_enabled']) &&
-  isBoolean(value['remote_vision_enabled'])
+  isBoolean(value['remote_vision_enabled']) &&
+  isBoolean(value['web_search_enabled'])
 
 const isCharacterSummary = (value: unknown): value is CharacterSummary =>
   isObject(value) && isString(value['id']) && isString(value['name'])
+
+const isSource = (value: unknown): value is WebSource =>
+  isObject(value) && isString(value['title']) && isString(value['url'])
+
+const isSources = (value: unknown): value is WebSource[] =>
+  Array.isArray(value) && value.every(isSource)
 
 const isOptional =
   <T>(check: (value: unknown) => value is T) =>
@@ -51,7 +59,9 @@ const isHistoryEntry = (value: unknown): value is HistoryEntry =>
   (value['role'] === 'user' || value['role'] === 'assistant') &&
   isString(value['text']) &&
   isOptional(isEmotion)(value['emotion']) &&
-  isOptional(isGesture)(value['gesture'])
+  isOptional(isGesture)(value['gesture']) &&
+  isOptional(isString)(value['content']) &&
+  isOptional(isSources)(value['sources'])
 
 const isHistory = (value: unknown): value is HistoryEntry[] =>
   Array.isArray(value) && value.every(isHistoryEntry)
@@ -72,6 +82,8 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     isBoolean(d['ai_model_loading']) &&
     isBoolean(d['voice_available']) &&
     isBoolean(d['voice_enabled']) &&
+    isBoolean(d['mic_available']) &&
+    isBoolean(d['initiative_enabled']) &&
     isPrivacy(d['privacy']) &&
     isPhase(d['state']),
   character_changed: (d) =>
@@ -81,6 +93,8 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
   state_changed: (d) => isPhase(d['state']),
   assistant_message: (d) =>
     isString(d['text']) &&
+    (d['content'] === undefined || isString(d['content'])) &&
+    (d['sources'] === undefined || isSources(d['sources'])) &&
     isEmotion(d['emotion']) &&
     isUnitInterval(d['emotion_intensity']) &&
     isGesture(d['gesture']) &&
@@ -95,7 +109,11 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     (d['sample_rate'] as number) > 0 &&
     isString(d['pcm']),
   speech_end: (d) => isInteger(d['utterance_id']) && isBoolean(d['ok']),
-  voice_changed: (d) => isBoolean(d['available']) && isBoolean(d['enabled']),
+  voice_changed: (d) =>
+    isBoolean(d['available']) && isBoolean(d['enabled']) && isBoolean(d['mic_available']),
+  initiative_changed: (d) => isBoolean(d['enabled']),
+  user_transcript: (d) => isString(d['text']),
+  web_search: (d) => isString(d['query']),
   error: (d) => isErrorCode(d['code']) && isString(d['message']),
 }
 

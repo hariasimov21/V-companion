@@ -148,3 +148,31 @@ def test_clear_conversation_is_broadcast_and_persisted(client: TestClient) -> No
         assert receive(ws) == {"type": "conversation_cleared", "character_id": "testy"}
     with client.websocket_connect("/ws") as ws:
         assert receive(ws)["history"] == []
+
+
+def test_recording_is_rejected_while_the_microphone_is_disabled(client: TestClient) -> None:
+    with client.websocket_connect("/ws") as ws:
+        ready = receive(ws)
+        assert ready["mic_available"] is False  # PRIVACY_MICROPHONE_ENABLED defaults to off
+        ws.send_json({"type": "user_audio", "mime": "audio/webm", "audio": "AAAA"})
+        error = receive(ws)
+    assert error["type"] == "error"
+    assert error["code"] == "microphone_disabled"
+
+
+def test_recording_with_invalid_base64_is_rejected(client: TestClient) -> None:
+    with client.websocket_connect("/ws") as ws:
+        receive(ws)
+        ws.send_json({"type": "user_audio", "mime": "audio/webm", "audio": "@@@@"})
+        error = receive(ws)
+    assert error["code"] == "invalid_message"
+
+
+def test_initiative_is_off_by_default_and_remembered(client: TestClient) -> None:
+    with client.websocket_connect("/ws") as ws:
+        assert receive(ws)["initiative_enabled"] is False
+        ws.send_json({"type": "user_activity", "active": True})
+        ws.send_json({"type": "set_initiative", "enabled": True})
+        assert receive(ws) == {"type": "initiative_changed", "enabled": True}
+    with client.websocket_connect("/ws") as ws:
+        assert receive(ws)["initiative_enabled"] is True

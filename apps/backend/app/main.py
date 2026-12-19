@@ -10,8 +10,16 @@ from app.api.websocket import router as websocket_router
 from app.config.settings import Settings, get_settings
 from app.container import build_container
 from app.core.logging import configure_logging, get_logger
+from app.web.search import WebSearch
 
 log = get_logger("app")
+
+
+async def _check_web_search(web_search: WebSearch) -> None:
+    if await web_search.is_reachable():
+        log.info("Web search enabled (SearXNG reachable)")
+    else:
+        log.warning("Web search is enabled but SearXNG is not reachable. Start it: make search")
 
 
 def create_app(settings: Settings | None = None, provider: AIProvider | None = None) -> FastAPI:
@@ -35,13 +43,19 @@ def create_app(settings: Settings | None = None, provider: AIProvider | None = N
         # blocks startup (clients see `ai_model_loading` meanwhile).
         warm_up = asyncio.create_task(container.conversation.restore_model())
         container.speech.start_monitor()
+        container.initiative.start()
+        if container.web_search is not None:
+            asyncio.create_task(_check_web_search(container.web_search))  # noqa: RUF006
         try:
             yield
         finally:
             warm_up.cancel()
+            await container.initiative.aclose()
             await container.speech.aclose()
             await container.conversation.aclose()
             await container.provider.aclose()
+            if container.web_search is not None:
+                await container.web_search.aclose()
             container.store.close()
 
     app = FastAPI(title="Virtual companion backend", lifespan=lifespan)

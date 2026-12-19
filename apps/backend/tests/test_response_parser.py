@@ -69,3 +69,15 @@ def test_empty_or_missing_speech_uses_fallback() -> None:
     assert parse_assistant_reply("").speech == FALLBACK_SPEECH
     assert parse_assistant_reply('{"emotion": "sad"}').speech == FALLBACK_SPEECH
     assert parse_assistant_reply("[1, 2, 3]").speech == "[1, 2, 3]"
+
+
+def test_detailed_content_is_kept_and_bounded() -> None:
+    reply = parse_assistant_reply(
+        '{"speech": "Mira, genio, así se hace.", "content": "  1. `sudo pacman -Syu`  "}'
+    )
+    assert reply.speech == "Mira, genio, así se hace."
+    assert reply.content == "1. `sudo pacman -Syu`"
+    assert parse_assistant_reply('{"speech": "hola"}').content == ""
+    assert parse_assistant_reply('{"speech": "hola", "content": 42}').content == ""
+    huge = parse_assistant_reply('{"speech": "x", "content": "' + "a" * 20000 + '"}')
+    assert len(huge.content) == 8000

@@ -39,9 +39,11 @@ class Behavior(BaseModel):
 
 
 class Proactivity(BaseModel):
-    enabled: bool = False
-    minimum_interval_seconds: int = Field(default=300, ge=0)
-    probability: float = Field(default=0.0, ge=0.0, le=1.0)
+    """Whether (and how often) this character speaks first, once the user turns it on in the
+    app. The interval can only be longer than the app-wide minimum (30 minutes)."""
+
+    enabled: bool = True
+    minimum_interval_seconds: int = Field(default=1800, ge=0)
 
 
 class CharacterConfig(BaseModel):

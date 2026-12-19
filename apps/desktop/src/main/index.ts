@@ -57,18 +57,23 @@ function createMainWindow(): BrowserWindow {
 }
 
 /**
- * Privacy: deny camera/microphone and every other permission until the features that
- * need them exist and the user explicitly turns them on from the UI.
+ * Privacy: only the microphone is ever granted, for push-to-talk (the page opens it only
+ * while the 🎤 button is held, and the backend ignores recordings unless
+ * PRIVACY_MICROPHONE_ENABLED is on). Camera, screen capture and every other permission
+ * stay denied until the features that need them exist.
  */
-function denyAllPermissions(): void {
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false)
+function restrictPermissions(): void {
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
+    callback(permission === 'media' && mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio'))
   })
-  session.defaultSession.setPermissionCheckHandler(() => false)
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, _origin, details) => {
+    return permission === 'media' && details.mediaType === 'audio'
+  })
 }
 
 void app.whenReady().then(() => {
-  denyAllPermissions()
+  restrictPermissions()
   createMainWindow()
 
   app.on('activate', () => {

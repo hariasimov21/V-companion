@@ -30,6 +30,8 @@ def test_invalid_client_events_are_rejected(event: dict[str, object]) -> None:
 
 
 def test_server_event_round_trips_through_json() -> None:
-    original = server_event_adapter.validate_python(load_fixture("server-events.valid.json")[2])
+    events = load_fixture("server-events.valid.json")
+    message = next(e for e in events if e["type"] == "assistant_message")
+    original = server_event_adapter.validate_python(message)
     serialized = original.model_dump_json()
     assert server_event_adapter.validate_json(serialized) == original

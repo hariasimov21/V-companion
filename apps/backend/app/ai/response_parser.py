@@ -15,6 +15,8 @@ from app.models.avatar import Emotion, Gesture
 log = get_logger("ai")
 
 FALLBACK_SPEECH = "..."
+# Generous cap: the prompt asks for ~250 words; this only stops runaway output.
+MAX_CONTENT_CHARS = 8000
 DEFAULT_INTENSITY = 0.5
 
 
@@ -28,6 +30,7 @@ def parse_assistant_reply(raw: str) -> AssistantReply:
 
     return AssistantReply(
         speech=_parse_speech(data.get("speech")),
+        content=_parse_content(data.get("content")),
         emotion=_parse_enum(Emotion, data.get("emotion"), Emotion.NEUTRAL),
         emotion_intensity=_parse_intensity(data.get("emotion_intensity")),
         gesture=_parse_enum(Gesture, data.get("gesture"), Gesture.NONE),
@@ -50,6 +53,10 @@ def _parse_speech(value: object) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return FALLBACK_SPEECH
+
+
+def _parse_content(value: object) -> str:
+    return value.strip()[:MAX_CONTENT_CHARS] if isinstance(value, str) else ""
 
 
 def _parse_enum[E: (Emotion, Gesture)](enum_type: type[E], value: object, default: E) -> E:

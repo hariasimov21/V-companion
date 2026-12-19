@@ -4,7 +4,7 @@ import {
   selectCanSwitchModel,
   selectDisplayStatus,
 } from '../state/appState'
-import { MAX_VOICE_VOLUME } from '../speech/voiceVolume'
+import { AudioSettings } from './AudioSettings'
 import { ModelPicker } from './ModelPicker'
 
 const STATUS_LABELS: Record<DisplayStatus, string> = {
@@ -29,65 +29,30 @@ interface StatusBarProps {
   state: AppState
   onSelectModel?: (model: string) => void
   onToggleVoice?: (enabled: boolean) => void
+  onToggleInitiative?: (enabled: boolean) => void
   voiceVolume?: number
   onVoiceVolume?: (volume: number) => void
-}
-
-function VoiceVolume({ volume, onChange }: { volume: number; onChange: (volume: number) => void }) {
-  const percent = Math.round(volume * 100)
-  return (
-    <label className="voice-volume" title={`Volumen de la voz: ${percent} %`}>
-      <span aria-hidden="true">🔊</span>
-      <input
-        type="range"
-        min={0}
-        max={MAX_VOICE_VOLUME}
-        step={0.05}
-        value={volume}
-        aria-label="Volumen de la voz"
-        aria-valuetext={`${percent} %`}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
-      <span className="voice-volume__value">{percent}%</span>
-    </label>
-  )
-}
-
-function VoiceToggle({
-  available,
-  enabled,
-  onToggle,
-}: {
-  available: boolean
-  enabled: boolean
-  onToggle: (enabled: boolean) => void
-}) {
-  const on = available && enabled
-  const title = !available
-    ? 'Voz no disponible: inicia el servicio de voz (make tts) o crea la voz del personaje (make voice)'
-    : enabled
-      ? 'El personaje habla en voz alta. Clic para silenciarlo'
-      : 'Voz desactivada. Clic para que el personaje hable'
-  return (
-    <button
-      type="button"
-      className={`voice-toggle ${on ? 'voice-toggle--on' : ''}`}
-      title={title}
-      aria-pressed={on}
-      disabled={!available}
-      onClick={() => onToggle(!enabled)}
-    >
-      {available ? `Voz ${enabled ? 'ON' : 'OFF'}` : 'Voz —'}
-    </button>
-  )
+  micDevice?: string
+  onMicDevice?: (deviceId: string) => void
+  speakerDevice?: string
+  onSpeakerDevice?: (deviceId: string) => void
+  canInterrupt?: boolean
+  onCanInterrupt?: (on: boolean) => void
 }
 
 export function StatusBar({
   state,
   onSelectModel = () => undefined,
   onToggleVoice = () => undefined,
+  onToggleInitiative = () => undefined,
   voiceVolume = 1,
   onVoiceVolume = () => undefined,
+  micDevice = '',
+  onMicDevice = () => undefined,
+  speakerDevice = '',
+  onSpeakerDevice = () => undefined,
+  canInterrupt = false,
+  onCanInterrupt = () => undefined,
 }: StatusBarProps) {
   const status = selectDisplayStatus(state)
   const { session } = state
@@ -123,16 +88,59 @@ export function StatusBar({
           </span>
         )}
         {session && (
-          <VoiceToggle
-            available={session.voiceAvailable}
-            enabled={session.voiceEnabled}
-            onToggle={onToggleVoice}
+          <button
+            type="button"
+            className={`initiative-toggle ${session.initiativeEnabled ? 'initiative-toggle--on' : ''}`}
+            aria-pressed={session.initiativeEnabled}
+            title={
+              session.initiativeEnabled
+                ? 'El personaje puede hablarte primero (al volver, tras un silencio o de madrugada). Pulsa para silenciarlo.'
+                : 'El personaje solo responde. Pulsa para que pueda hablarte primero.'
+            }
+            onClick={() => onToggleInitiative(!session.initiativeEnabled)}
+          >
+            💬 Iniciativa {session.initiativeEnabled ? 'ON' : 'OFF'}
+          </button>
+        )}
+        {session && (
+          <AudioSettings
+            voiceAvailable={session.voiceAvailable}
+            voiceEnabled={session.voiceEnabled}
+            onToggleVoice={onToggleVoice}
+            volume={voiceVolume}
+            onVolume={onVoiceVolume}
+            micAvailable={session.micAvailable}
+            micDevice={micDevice}
+            onMicDevice={onMicDevice}
+            speakerDevice={speakerDevice}
+            onSpeakerDevice={onSpeakerDevice}
+            canInterrupt={canInterrupt}
+            onCanInterrupt={onCanInterrupt}
           />
         )}
-        {session?.voiceAvailable && session.voiceEnabled && (
-          <VoiceVolume volume={voiceVolume} onChange={onVoiceVolume} />
+        <Indicator
+          label="Mic"
+          active={state.handsFree || state.mic === 'recording'}
+          title={
+            state.handsFree
+              ? 'Micrófono abierto (manos libres): pulsa 👂 para cerrarlo'
+              : state.mic === 'recording'
+              ? 'Grabando: suelta el botón para enviar'
+              : 'El micrófono solo se abre mientras mantienes pulsado 🎤 o con 👂 activado'
+          }
+        />
+        {session && (
+          <span
+            className={`indicator ${state.searching ? 'indicator--on' : 'indicator--off'}`}
+            title={
+              session.privacy.web_search_enabled
+                ? 'Puede buscar en internet (SearXNG local). Se enciende mientras busca.'
+                : 'Búsqueda en internet desactivada (PRIVACY_WEB_SEARCH_ENABLED en .env)'
+            }
+          >
+            Web {state.searching ? 'ON' : session.privacy.web_search_enabled ? 'lista' : 'OFF'}
+          </span>
         )}
-        <Indicator label="Mic" active={false} title="Microphone capture (not available yet)" />
         <Indicator label="Camera" active={false} title="Camera capture (not available yet)" />
       </div>
     </header>

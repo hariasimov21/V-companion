@@ -4,7 +4,7 @@ TTS := apps/tts
 PY := $(BACKEND)/.venv/bin
 AVATAR_PY := tools/avatar/.venv/bin
 
-.PHONY: dev web setup setup-backend setup-desktop setup-tts setup-avatar-tool avatar voice tts backend backend-dev desktop test lint build check
+.PHONY: dev web search search-stop setupsetup-backend setup-desktop setup-tts setup-avatar-tool avatar voice tts backend backend-dev desktop test lint build check
 
 setup: setup-backend setup-desktop
 
@@ -48,6 +48,16 @@ dev:
 # The UI as a web page on http://127.0.0.1:5173 (no Electron window).
 web:
 	cd $(DESKTOP) && npm run web
+
+# Local web search (SearXNG in Docker on 127.0.0.1:8888) for PRIVACY_WEB_SEARCH_ENABLED.
+# The secret key is generated once into data/ (gitignored).
+SEARCH_COMPOSE := docker compose -f infra/searxng/compose.yml
+search:
+	@mkdir -p data && test -s data/searxng.secret || openssl rand -hex 32 > data/searxng.secret
+	SEARXNG_SECRET=$$(cat data/searxng.secret) $(SEARCH_COMPOSE) up -d
+
+search-stop:
+	SEARXNG_SECRET=unused $(SEARCH_COMPOSE) down
 
 backend:
 	cd $(BACKEND) && .venv/bin/python -m app.main

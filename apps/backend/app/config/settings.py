@@ -18,6 +18,8 @@ class PrivacySettings(BaseModel):
     microphone_enabled: bool = False
     camera_enabled: bool = False
     remote_vision_enabled: bool = False
+    # The character may search the internet (queries leave the PC via local SearXNG).
+    web_search_enabled: bool = False
 
 
 class Settings(BaseSettings):
@@ -65,10 +67,13 @@ class Settings(BaseSettings):
     long_term_memory_enabled: bool = True
     # Messages folded into long-term memory per update (one extra model call each time).
     memory_batch_messages: int = Field(default=20, ge=2, le=100)
+    # Local SearXNG (make search) used when PRIVACY_WEB_SEARCH_ENABLED is on.
+    searxng_url: str = "http://127.0.0.1:8888"
 
     privacy_microphone_enabled: bool = False
     privacy_camera_enabled: bool = False
     privacy_remote_vision_enabled: bool = False
+    privacy_web_search_enabled: bool = False
 
     @property
     def characters_path(self) -> Path:
@@ -86,6 +91,7 @@ class Settings(BaseSettings):
             microphone_enabled=self.privacy_microphone_enabled,
             camera_enabled=self.privacy_camera_enabled,
             remote_vision_enabled=self.privacy_remote_vision_enabled,
+            web_search_enabled=self.privacy_web_search_enabled,
         )
 
 

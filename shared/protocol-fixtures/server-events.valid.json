@@ -1,13 +1,21 @@
 [
   {
     "type": "session_ready",
-    "protocol_version": 5,
+    "protocol_version": 9,
     "character_id": "akari",
     "character_name": "Akari",
     "characters": [{ "id": "akari", "name": "Akari" }, { "id": "mimi", "name": "Mimi" }],
     "history": [
       { "role": "user", "text": "hola" },
       { "role": "assistant", "text": "¡Hola!", "emotion": "happy", "gesture": "wave" },
+      {
+        "role": "assistant",
+        "text": "Mira, genio, así se actualiza.",
+        "emotion": "annoyed",
+        "gesture": "none",
+        "content": "```bash\nsudo pacman -Syu\n```",
+        "sources": [{ "title": "Pacman - ArchWiki", "url": "https://wiki.archlinux.org/title/Pacman" }]
+      },
       { "role": "assistant", "text": "Respuesta antigua sin metadatos", "emotion": null, "gesture": null }
     ],
     "ai_provider": "ollama",
@@ -17,19 +25,29 @@
     "ai_model_loading": false,
     "voice_available": true,
     "voice_enabled": true,
-    "privacy": { "microphone_enabled": false, "camera_enabled": false, "remote_vision_enabled": false },
+    "mic_available": true,
+    "initiative_enabled": false,
+    "privacy": {
+      "microphone_enabled": false,
+      "camera_enabled": false,
+      "remote_vision_enabled": false,
+      "web_search_enabled": false
+    },
     "state": "idle"
   },
+  { "type": "web_search", "query": "arch linux install video codecs" },
   { "type": "state_changed", "state": "thinking" },
   {
     "type": "assistant_message",
     "text": "Hola, estoy funcionando.",
+    "content": "1. Abre la terminal.\n2. Ejecuta `sudo pacman -Syu`.",
     "emotion": "happy",
     "emotion_intensity": 0.8,
     "gesture": "nod",
     "look_at_user": true,
     "utterance_id": 7,
-    "voice": true
+    "voice": true,
+    "sources": [{ "title": "Pacman - ArchWiki", "url": "https://wiki.archlinux.org/title/Pacman" }]
   },
   { "type": "error", "code": "ai_timeout", "message": "The AI took too long to answer" },
   { "type": "character_changed", "character_id": "mimi", "character_name": "Mimi", "history": [] },
@@ -37,5 +55,8 @@
   { "type": "model_changed", "model": "mistral-nemo:latest", "loading": true },
   { "type": "speech_audio", "utterance_id": 7, "seq": 0, "sample_rate": 24000, "pcm": "AAD/fw==" },
   { "type": "speech_end", "utterance_id": 7, "ok": true },
-  { "type": "voice_changed", "available": false, "enabled": true }
+  { "type": "voice_changed", "available": false, "enabled": true, "mic_available": false },
+  { "type": "user_transcript", "text": "hola Mimi, ¿cómo estás?" },
+  { "type": "initiative_changed", "enabled": true },
+  { "type": "user_transcript", "text": "" }
 ]

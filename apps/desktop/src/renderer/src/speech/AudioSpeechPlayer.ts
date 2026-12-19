@@ -14,6 +14,13 @@ const START_DELAY_S = 0.05
  * build this much cushion: one short pause, then fluent speech again.
  */
 const REBUFFER_S = 0.6
+/**
+ * The audio clock may stand still: browsers block sound until the first click on the page,
+ * and an output device can stall (WSLg) or vanish (Bluetooth). Past this, the line stays as
+ * text instead of "speaking" forever, which would also leave hands-free deaf.
+ */
+const STUCK_AFTER_MS = 2000
+const STUCK_CHECK_MS = 250
 /** RMS of normal speech is ~0.05–0.25; scale it to a 0..1 mouth opening. */
 const LEVEL_GAIN = 4
 /**
@@ -45,6 +52,7 @@ interface Utterance {
   playing: Set<AudioBufferSourceNode>
   ended: boolean
   resolve: () => void
+  stuckCheck?: ReturnType<typeof setInterval>
 }
 
 export class AudioSpeechPlayer {
@@ -52,6 +60,7 @@ export class AudioSpeechPlayer {
   private analyser: AnalyserNode | null = null
   private gain: GainNode | null = null
   private volume = 1
+  private outputDevice = ''
   private current: Utterance | null = null
   private frame = 0
 
@@ -90,6 +99,7 @@ export class AudioSpeechPlayer {
     const samples = decodePcm16(pcm)
     if (samples.length === 0) return
     const { context, analyser } = this.audio()
+    this.giveUpIfStuck(utterance, context)
     const buffer = context.createBuffer(1, samples.length, sampleRate)
     buffer.copyToChannel(samples, 0)
     const source = context.createBufferSource()
@@ -120,6 +130,7 @@ export class AudioSpeechPlayer {
     const utterance = this.current
     this.current = null
     if (utterance) {
+      clearInterval(utterance.stuckCheck)
       for (const source of utterance.playing) {
         source.onended = null
         source.stop()
@@ -130,6 +141,12 @@ export class AudioSpeechPlayer {
     this.onLevel(0)
   }
 
+  /** Where the voice plays ('' = system default). Needs AudioContext.setSinkId (Chromium 110+). */
+  setOutputDevice(deviceId: string): void {
+    this.outputDevice = deviceId
+    if (this.context) applySink(this.context, deviceId)
+  }
+
   /** 0 (silent) .. 1.5. Lip sync is measured before the volume, so the mouth does not change. */
   setVolume(volume: number): void {
     this.volume = volume
@@ -138,18 +155,36 @@ export class AudioSpeechPlayer {
 
   dispose(): void {
     this.stop()
-    void this.context?.close()
-    this.context = null
-    this.analyser = null
-    this.gain = null
+    this.closeContext()
   }
 
   private finishIfDone(utterance: Utterance): void {
     if (!utterance.ended || utterance.playing.size > 0 || this.current !== utterance) return
     this.current = null
+    clearInterval(utterance.stuckCheck)
     cancelAnimationFrame(this.frame)
     this.onLevel(0)
     utterance.resolve()
+  }
+
+  private giveUpIfStuck(utterance: Utterance, context: AudioContext): void {
+    let lastTime = context.currentTime
+    let stuckMs = 0
+    utterance.stuckCheck ??= setInterval(() => {
+      stuckMs = context.currentTime === lastTime ? stuckMs + STUCK_CHECK_MS : 0
+      lastTime = context.currentTime
+      if (stuckMs < STUCK_AFTER_MS) return
+      this.stop() // also keeps it from playing late, on some unrelated click
+      if (context.state !== 'suspended') this.closeContext() // the next line gets a fresh one
+      utterance.resolve()
+    }, STUCK_CHECK_MS)
+  }
+
+  private closeContext(): void {
+    void this.context?.close()
+    this.context = null
+    this.analyser = null
+    this.gain = null
   }
 
   private audio(): { context: AudioContext; analyser: AnalyserNode } {
@@ -164,6 +199,7 @@ export class AudioSpeechPlayer {
       this.gain.gain.value = this.volume
       this.analyser.connect(this.gain)
       this.gain.connect(this.context.destination)
+      if (this.outputDevice) applySink(this.context, this.outputDevice)
     }
     if (this.context.state === 'suspended') void this.context.resume()
     return { context: this.context, analyser: this.analyser }
@@ -182,4 +218,11 @@ export class AudioSpeechPlayer {
     }
     this.frame = requestAnimationFrame(tick)
   }
+}
+
+type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
+
+function applySink(context: AudioContext, deviceId: string): void {
+  // The chosen device may have been unplugged: keep playing on the default one.
+  void (context as SinkContext).setSinkId?.(deviceId).catch(() => undefined)
 }

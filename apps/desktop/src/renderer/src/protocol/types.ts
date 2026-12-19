@@ -3,7 +3,7 @@
  * Both sides are tested against shared/protocol-fixtures/ to catch drift.
  */
 
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 9
 
 export const EMOTIONS = [
   'neutral',
@@ -42,6 +42,8 @@ export const ERROR_CODES = [
   'busy',
   'unknown_character',
   'unknown_model',
+  'microphone_disabled',
+  'transcription_failed',
   'internal_error',
 ] as const
 export type ErrorCode = (typeof ERROR_CODES)[number]
@@ -50,6 +52,14 @@ export interface PrivacySettings {
   microphone_enabled: boolean
   camera_enabled: boolean
   remote_vision_enabled: boolean
+  /** The character may search the internet (local SearXNG). */
+  web_search_enabled: boolean
+}
+
+/** A web page a reply was based on. */
+export interface WebSource {
+  title: string
+  url: string
 }
 
 // --- Server -> Client ---------------------------------------------------------
@@ -65,6 +75,10 @@ export interface HistoryEntry {
   text: string
   emotion?: Emotion | null
   gesture?: Gesture | null
+  /** Detailed help (Markdown) attached to an assistant message. */
+  content?: string
+  /** Web pages the reply was based on. */
+  sources?: WebSource[]
 }
 
 export interface SessionReadyEvent {
@@ -83,6 +97,10 @@ export interface SessionReadyEvent {
   /** Voice: available = TTS service ready and the active character has a voice. */
   voice_available: boolean
   voice_enabled: boolean
+  /** Push-to-talk: microphone allowed in privacy settings and speech-to-text loaded. */
+  mic_available: boolean
+  /** The character may speak first. */
+  initiative_enabled: boolean
   privacy: PrivacySettings
   state: AssistantPhase
 }
@@ -116,6 +134,10 @@ export interface StateChangedEvent {
 export interface AssistantMessageEvent {
   type: 'assistant_message'
   text: string
+  /** Detailed help in Markdown (steps, commands, code): shown in the chat, never spoken. */
+  content?: string
+  /** Web pages the reply was based on, when the character searched the internet. */
+  sources?: WebSource[]
   emotion: Emotion
   emotion_intensity: number
   gesture: Gesture
@@ -145,6 +167,24 @@ export interface VoiceChangedEvent {
   type: 'voice_changed'
   available: boolean
   enabled: boolean
+  mic_available: boolean
+}
+
+export interface InitiativeChangedEvent {
+  type: 'initiative_changed'
+  enabled: boolean
+}
+
+/** What the user said in a recording (empty: nothing intelligible). */
+export interface UserTranscriptEvent {
+  type: 'user_transcript'
+  text: string
+}
+
+/** The character is looking something up on the internet; the answer follows. */
+export interface WebSearchEvent {
+  type: 'web_search'
+  query: string
 }
 
 export interface ErrorEvent {
@@ -161,6 +201,9 @@ export type ServerEvent =
   | SpeechAudioEvent
   | SpeechEndEvent
   | VoiceChangedEvent
+  | InitiativeChangedEvent
+  | UserTranscriptEvent
+  | WebSearchEvent
   | StateChangedEvent
   | AssistantMessageEvent
   | ErrorEvent
@@ -198,6 +241,25 @@ export interface SetVoiceEvent {
   enabled: boolean
 }
 
+/** Lets the character speak first, or not (remembered by the backend). */
+export interface SetInitiativeEvent {
+  type: 'set_initiative'
+  enabled: boolean
+}
+
+/** The user is typing or recording: the character must not speak first meanwhile. */
+export interface UserActivityEvent {
+  type: 'user_activity'
+  active: boolean
+}
+
+/** A push-to-talk recording: base64 of the MediaRecorder output (e.g. webm/opus). */
+export interface UserAudioEvent {
+  type: 'user_audio'
+  mime: string
+  audio: string
+}
+
 export type ClientEvent =
   | UserMessageEvent
   | SpeechFinishedEvent
@@ -205,3 +267,6 @@ export type ClientEvent =
   | ClearConversationEvent
   | SelectModelEvent
   | SetVoiceEvent
+  | SetInitiativeEvent
+  | UserActivityEvent
+  | UserAudioEvent

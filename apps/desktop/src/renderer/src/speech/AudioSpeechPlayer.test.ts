@@ -150,4 +150,51 @@ describe('AudioSpeechPlayer', () => {
     await expect(playing).rejects.toThrow('Speech aborted')
     expect(source(0).stopped).toBe(true)
   })
+
+  it('gives up, as text only, when the browser blocks sound', async () => {
+    vi.useFakeTimers()
+    try {
+      const player = new AudioSpeechPlayer(() => undefined)
+      player.push(0, 24000, pcm(1)) // no utterance yet: ignored
+      const done = player.play(1, new AbortController().signal)
+      vi.stubGlobal(
+        'AudioContext',
+        class extends FakeAudioContext {
+          override state = 'suspended'
+        },
+      )
+      player.push(1, 24000, pcm(1, 2))
+      vi.advanceTimersByTime(2000)
+      await done // resolves without end() or any chunk finishing
+      expect(FakeAudioContext.instances.at(-1)?.sources[0]?.stopped).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives up when the output device stalls, and plays the next line on a fresh context', async () => {
+    vi.useFakeTimers()
+    try {
+      const player = new AudioSpeechPlayer(() => undefined)
+      const done = vi.fn()
+      const playing = player.play(1, new AbortController().signal).then(done)
+      player.push(1, 24000, pcm(1, 2))
+      const context = FakeAudioContext.instances[0]
+      if (!context) throw new Error('no audio context')
+      for (let i = 0; i < 20; i++) {
+        context.currentTime += 0.25
+        vi.advanceTimersByTime(250)
+      }
+      await Promise.resolve()
+      expect(done).not.toHaveBeenCalled() // a long line that keeps playing is left alone
+      vi.advanceTimersByTime(2000)
+      await playing
+      void player.play(2, new AbortController().signal)
+      player.push(2, 24000, pcm(1, 2))
+      expect(FakeAudioContext.instances).toHaveLength(2)
+      player.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -118,9 +118,11 @@ Todas en `.env` en la raíz (ver `.env.example`). El backend las lee solo a trav
 | `MEMORY_DB` | `data/memory.sqlite3` | Archivo SQLite de conversaciones (ignorado por git) |
 | `LONG_TERM_MEMORY_ENABLED` | `true` | Memoria a largo plazo (datos tuyos + resumen) |
 | `MEMORY_BATCH_MESSAGES` | `20` | Mensajes que se resumen en cada actualización de esa memoria |
-| `PRIVACY_MICROPHONE_ENABLED` | `false` | |
+| `PRIVACY_MICROPHONE_ENABLED` | `false` | Permite hablarle por micrófono (pulsar para hablar). Apagado, el backend no transcribe nada |
 | `PRIVACY_CAMERA_ENABLED` | `false` | |
 | `PRIVACY_REMOTE_VISION_ENABLED` | `false` | |
+| `PRIVACY_WEB_SEARCH_ENABLED` | `false` | Permite que el personaje busque en internet (ver *Búsqueda en internet*) |
+| `SEARXNG_URL` | `http://127.0.0.1:8888` | Buscador local (`make search`) |
 | `VITE_BACKEND_WS_URL` | `ws://127.0.0.1:8000/ws` | URL del backend para el frontend |
 | `VITE_AVATAR_RENDERER` | `sprite` | `sprite` o `placeholder` (un personaje sin sprites usa el placeholder) |
 
@@ -185,6 +187,77 @@ make voice CHARACTER=mimi PICK=2     # usar la candidata 2; luego reinicia make 
 ```
 
 Si la GPU va justa al diseñar, detén antes `make tts` o libera el modelo de chat (`ollama stop <modelo>`).
+
+### Hablarle por micrófono (pulsar para hablar)
+
+1. Pon `PRIVACY_MICROPHONE_ENABLED=true` en tu `.env` y reinicia (`make dev WEB=1`).
+2. Cuando el servicio de voz esté listo aparece el botón **🎤** junto a *Enviar*.
+3. **Mantenlo pulsado** (o mantén la **barra espaciadora** cuando no estés escribiendo),
+   habla y **suelta**. La primera vez el navegador pide permiso para el micrófono.
+
+Lo que dices se transcribe **en tu PC** con Whisper (large-v3-turbo en la GPU, ~0,3 s por
+frase, ~0,5 GB de VRAM), aparece en el chat como tu mensaje y el personaje responde. El
+micrófono solo está abierto mientras mantienes pulsado (indicador **Mic ON**), el audio no se
+guarda y hablar mientras el personaje habla lo interrumpe. Si Whisper no entendió nada, la
+app te lo dice y no se envía nada. Para usar la CPU en vez de la GPU: `STT_DEVICE=cpu` al
+lanzar el servicio de voz (más lento, ver [docs/rendimiento.md](docs/rendimiento.md)).
+
+#### Manos libres
+
+Pulsa **👂** (junto a 🎤) y habla sin mantener nada pulsado: la frase se envía sola tras
+~0,9 s de silencio. El botón dice qué está haciendo (*Escuchando*, *Te oigo…*, *En pausa*) y
+se vuelve a pulsar para cerrar el micrófono.
+
+- Está **apagado cada vez que abres la página**: el micrófono nunca se abre solo. Mientras
+  está encendido verás **Mic ON**.
+- El navegador solo detecta cuándo hay voz; el audio sale hacia tu propio backend cuando hay
+  una frase, y un ruido sin palabras se descarta sin responder.
+- Mientras el personaje piensa o habla **no escucha**, para no contestarse a sí mismo. Con
+  auriculares puedes activar **🎧 Audio → Interrumpirle hablando en manos libres**.
+- Responde a cualquiera que hable cerca (o a la tele): no distingue voces.
+
+## Búsqueda en internet (opcional)
+
+El personaje puede buscar en internet para dar respuestas actuales y exactas (comandos,
+paquetes, versiones, noticias). Usa **SearXNG**, un metabuscador que corre en Docker en tu
+PC: sin cuentas ni claves, y solo escucha en `127.0.0.1`.
+
+1. `make search` (la primera vez descarga la imagen y genera una clave en `data/`).
+2. Pon `PRIVACY_WEB_SEARCH_ENABLED=true` en tu `.env` y reinicia (`make dev WEB=1`).
+
+Busca **cuando se lo pides** ("búscame…", "busca en internet…", "investiga…") o cuando la
+pregunta lo necesita (versiones, precios, noticias, comandos exactos…): antes de responder, el
+mismo modelo decide si hace falta buscar (~0,3 s). Mientras busca, el chat muestra «🔎 Buscando en internet» y el
+indicador **Web ON**; las fuentes aparecen como enlaces bajo la respuesta. Tus consultas sí
+salen a internet (a Google, Bing, DuckDuckGo… a través de SearXNG), pero solo cuando busca.
+
+Seguridad: el texto de las páginas se trata como datos, nunca como instrucciones, y nada de
+lo que traen se ejecuta. El backend solo lee páginas públicas: nunca direcciones de tu PC ni
+de tu red local (ni siquiera tras una redirección). Para pararlo: `make search-stop`.
+
+## Iniciativa propia (opcional)
+
+Con el botón **💬 Iniciativa** de la barra superior (apagado al principio; se recuerda), el
+personaje puede hablarte primero:
+
+- **al volver:** abres la app y hace más de 4 h que no habláis;
+- **tras un silencio** de 10 a 20 min (al azar) en una conversación reciente;
+- **de madrugada** (de 1:00 a 5:00), si habéis hablado en la última hora.
+
+Límites: al menos 30 min entre una vez y otra, 6 al día, una sola vez por noche, y si no le
+contestas se calla hasta que le hables (la única excepción es saludarte cuando vuelves). Nunca
+habla mientras escribes, grabas o esperas una respuesta, ni busca en internet por su cuenta.
+Usa la voz si está activada; justo al abrir la página el navegador puede bloquear el sonido
+hasta tu primer clic, y entonces el saludo queda solo como texto.
+
+En `character.yaml`, cada personaje puede no tomar la iniciativa nunca o hacerlo menos a
+menudo (el intervalo solo puede alargar los 30 min):
+
+```yaml
+proactivity:
+  enabled: true
+  minimum_interval_seconds: 3600
+```
 
 ## Cómo ejecutar el frontend
 
@@ -254,7 +327,9 @@ de la IA y ver el manejo de errores.
 ## Personajes
 
 Cada carpeta de `characters/` es un personaje; la app los lista en un selector bajo el
-avatar. **Cada personaje tiene su propia conversación**: al cambiar, el nuevo personaje
+avatar. Cuando le pides ayuda concreta (cómo hacer algo, comandos, código), el personaje lo
+dice brevemente en voz y muestra la explicación completa en el chat, con bloques de código y
+un botón **Copiar**. **Cada personaje tiene su propia conversación**: al cambiar, el nuevo personaje
 retoma la suya donde la dejaste y nunca ve la de los demás. Las conversaciones y el
 último personaje elegido se guardan en `data/memory.sqlite3`, así que sobreviven a
 reinicios.
@@ -349,8 +424,8 @@ make check    # todo lo anterior
 ## Estado de implementación
 
 **Fases 0 y 1 completadas**, con IA local real vía Ollama. **Fase 2 en curso:** avatar de
-sprites y varios personajes listos; Live2D pendiente. **Fase 3 en curso:** voz de los
-personajes lista; micrófono pendiente.
+sprites y varios personajes listos; Live2D pendiente. **Fase 3 completada:** voz de
+los personajes, micrófono y manos libres.
 
 - [x] Electron + React + Vite + TypeScript estricto
 - [x] FastAPI + WebSocket con protocolo tipado (Pydantic ↔ TypeScript) y fixtures compartidas
@@ -377,7 +452,7 @@ personajes lista; micrófono pendiente.
 | 0 | Análisis y estructura | ✅ |
 | 1 | Chat de texto + avatar placeholder + mock | ✅ |
 | 2 | Avatar real: sprites ✅, Live2D (expresiones y motions mapeadas por configuración) | 🚧 en curso |
-| 3 | Voz del personaje (TTS) y lip sync ✅; micrófono y VAD | 🚧 |
+| 3 | Voz del personaje (TTS) y lip sync ✅, micrófono (pulsar para hablar y manos libres) ✅ | ✅ |
 | 4 | Cámara, captura de frames, visión | |
 | 5 | Memoria persistente: historial por personaje en SQLite ✅, memoria a largo plazo (datos + resumen) ✅; embeddings y recuperación semántica | 🚧 |
-| 6 | EventBus, presencia, comportamiento proactivo con cooldowns | |
+| 6 | Iniciativa propia con límites | Hecho: al volver, tras un silencio y de madrugada |

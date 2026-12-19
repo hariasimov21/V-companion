@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 from collections import defaultdict
+from collections.abc import Callable
 from typing import Protocol
 
 from pydantic import ValidationError
@@ -11,11 +12,17 @@ from app.ai.base import AIProvider, ChatContext, ChatMessage
 from app.ai.response_parser import parse_assistant_reply
 from app.character.registry import Character
 from app.character.state import CharacterStateStore
-from app.core.errors import AIProviderError, AITimeoutError, BusyError, UnknownModelError
+from app.core.errors import (
+    AIProviderError,
+    AITimeoutError,
+    BusyError,
+    MicrophoneDisabledError,
+    UnknownModelError,
+)
 from app.core.logging import get_logger
 from app.memory.long_term import MemoryConsolidator, render_memory
 from app.memory.store import ConversationStore, LongTermMemory, StoredMessage
-from app.models.assistant import AssistantReply
+from app.models.assistant import AssistantReply, WebSource, reply_schema
 from app.models.avatar import Emotion
 from app.models.protocol import (
     AssistantMessage,
@@ -24,19 +31,37 @@ from app.models.protocol import (
     HistoryEntry,
     ModelChanged,
     ServerEvent,
+    UserTranscript,
+    WebSearchStarted,
 )
 from app.models.state import AssistantPhase
 from app.speech.service import SpeechService
+from app.web.decider import SearchDecider
+from app.web.intent import explicit_search_query
+from app.web.search import WebFindings, WebSearch, WebSearchError, render_findings
 
 log = get_logger("ai")
 
-REPLY_SCHEMA = AssistantReply.model_json_schema()
+REPLY_SCHEMA = reply_schema()
+# Past messages the search decider sees (for "yes, look it up" after an offer).
+DECIDER_CONTEXT_MESSAGES = 2
+# Whole look-up (engine + reading pages); the reply itself has its own timeout.
+WEB_SEARCH_TIMEOUT = 15.0
+# User messages the character is reminded of when it speaks first.
+INITIATIVE_QUOTES = 2
+# Links shown under a reply that used the web.
+MAX_SOURCES = 3
+SEARCH_FAILED_NOTE = (
+    "The web search failed (the search service is not available). Answer with what you "
+    "know and say honestly that you could not check it online."
+)
 # Rough token estimate for fitting the history into the model's context window. Spanish
 # text runs ~3.5-4 characters per token; 3 keeps a safety margin (and JSON replies are
 # denser).
 CHARS_PER_TOKEN = 3.0
 # Room left for the model's own reply (JSON with ~60-140 words of speech).
-REPLY_TOKEN_RESERVE = 600
+# Room left for the model's own reply: spoken JSON plus up to ~250 words of detailed help.
+REPLY_TOKEN_RESERVE = 1200
 # A first consolidation over a long existing history is split into calls of this size.
 MAX_MESSAGES_PER_CONSOLIDATION = 60
 
@@ -59,6 +84,7 @@ class ConversationService:
         consolidator: MemoryConsolidator | None = None,
         memory_batch: int = 20,
         speech: SpeechService | None = None,
+        web_search: WebSearch | None = None,
     ) -> None:
         self._provider = provider
         self._character = character
@@ -76,12 +102,20 @@ class ConversationService:
         self._memory_generation: defaultdict[str, int] = defaultdict(int)
         self._model_loading = False
         self._speech = speech
+        # None = the privacy switch is off: the model is not even told it could search.
+        self._web_search = web_search
+        self._decider = SearchDecider(provider) if web_search is not None else None
+        # The line being prepared when the character speaks first. Anything the user does
+        # cancels it.
+        self._initiative: asyncio.Task[AssistantReply] | None = None
+        self._transcribing = False
 
     async def handle_user_message(self, text: str) -> AssistantReply:
         if self._model_loading:
             raise BusyError("The model is still loading")
         if self._turn_lock.locked():
             raise BusyError("Still thinking about the previous message")
+        self.cancel_initiative()
         if self._speech is not None:
             await self._speech.cancel()  # the user talking interrupts the character
         async with self._turn_lock:
@@ -96,6 +130,85 @@ class ConversationService:
             await self._deliver(character, reply)
         self._maybe_consolidate(character)
         return reply
+
+    async def handle_user_audio(self, recording: bytes) -> AssistantReply | None:
+        """Push-to-talk: transcribe locally, show the user what was understood, then answer
+        it exactly like a typed message. Nothing is answered if nothing was understood."""
+        if self._speech is None or not self._speech.mic_available():
+            raise MicrophoneDisabledError("The microphone is disabled or not ready")
+        if self._model_loading or self._turn_lock.locked():
+            raise BusyError("Still thinking about the previous message")
+        self.cancel_initiative()
+        self._transcribing = True
+        try:
+            await self._speech.cancel()  # talking over the character interrupts it
+            text = await self._speech.transcribe(self._character, recording)
+        finally:
+            self._transcribing = False
+        await self._publisher.publish(UserTranscript(text=text))
+        if not text:
+            await self.finish_speaking()  # it was cut off to listen: do not stay "speaking"
+            return None
+        return await self.handle_user_message(text)
+
+    def can_take_initiative(self) -> bool:
+        return (
+            not self._model_loading
+            and not self._transcribing
+            and not self._turn_lock.locked()
+            and self._initiative is None
+            and self._state.phase in (AssistantPhase.IDLE, AssistantPhase.ERROR)
+        )
+
+    def cancel_initiative(self) -> None:
+        if self._initiative is not None:
+            self._initiative.cancel()
+
+    async def take_initiative(
+        self, situation: str, still_welcome: Callable[[], bool]
+    ) -> bool | None:
+        """The character speaks first. Prepared without taking the turn or showing
+        "thinking", so the user can write meanwhile and always wins.
+
+        True if it was said, False if the user got there first, None if the model failed."""
+        if not self.can_take_initiative():
+            return False
+        character = self._character
+        task = asyncio.create_task(self._prepare_initiative(character, situation))
+        self._initiative = task
+        try:
+            await asyncio.wait([task])
+        finally:
+            task.cancel()  # no-op when finished; stops it if this call itself is cancelled
+            self._initiative = None
+        if task.cancelled():
+            return False
+        error = task.exception()
+        if isinstance(error, AIProviderError):
+            return None  # already logged; the user asked for nothing, so no error is shown
+        if error is not None:
+            raise error
+        reply = task.result()
+        if not self.can_take_initiative() or not still_welcome():
+            return False
+        async with self._turn_lock:
+            await self._state.transition_to(AssistantPhase.THINKING)
+            self._store.add(
+                character.id, [ChatMessage(role="assistant", content=reply.model_dump_json())]
+            )
+            await self._deliver(character, reply)
+        self._maybe_consolidate(character)
+        return True
+
+    async def _prepare_initiative(self, character: Character, situation: str) -> AssistantReply:
+        recent = self._store.recent(character.id, self._context_messages)
+        last_said = [m.content for m in recent if m.role == "user"][-INITIATIVE_QUOTES:]
+        reply = await self._request(
+            self._system_prompt(character),
+            recent,
+            character.service.build_initiative(situation, last_said),
+        )
+        return reply.model_copy(update={"content": ""})
 
     @property
     def character(self) -> Character:
@@ -113,6 +226,7 @@ class ConversationService:
         new one resumes where it was left and never sees (or answers as) the previous one."""
         if self._model_loading or self._turn_lock.locked():
             raise BusyError("Wait for the current answer before switching characters")
+        self.cancel_initiative()
         async with self._turn_lock:
             if self._speech is not None:
                 await self._speech.cancel()  # the previous character stops mid-sentence
@@ -135,6 +249,7 @@ class ConversationService:
         """Forgets everything said with the active character, on disk too."""
         if self._model_loading or self._turn_lock.locked():
             raise BusyError("Wait for the current answer before clearing the conversation")
+        self.cancel_initiative()
         async with self._turn_lock:
             character = self._character
             self._memory_generation[character.id] += 1
@@ -183,6 +298,7 @@ class ConversationService:
         in the store, so the new model simply reads them on its next turn."""
         if self._model_loading or self._turn_lock.locked():
             raise BusyError("Wait for the current answer before switching models")
+        self.cancel_initiative()
         async with self._turn_lock:
             if model not in await self.available_models():
                 raise UnknownModelError(f"Model not installed: {model}")
@@ -233,39 +349,88 @@ class ConversationService:
             await self._state.transition_to(AssistantPhase.IDLE)
         self._state.set_emotion(Emotion.NEUTRAL)
 
-    async def _ask_provider(self, character: Character, text: str) -> AssistantReply:
-        user_message = ChatMessage(role="user", content=text)
-        system_prompt = character.service.build_system_prompt()
+    def _system_prompt(self, character: Character) -> str:
+        prompt = character.service.build_system_prompt(web_search=self._web_search is not None)
         memory = self._store.get_long_term(character.id)
-        if not memory.is_empty:
-            # Appended last, so the long static persona prefix stays cacheable by the model.
-            system_prompt = f"{system_prompt}\n\n{render_memory(memory)}"
-        # The reminder rides inside the latest user turn (and is never stored): chat
-        # templates move system messages to the top (gpt-oss, qwen3) or drop them unless a
-        # user message comes last (mistral-nemo dropped the whole persona), so this is the
-        # only place every model reads it right before answering.
-        latest = ChatMessage(
-            role="user", content=f"{text}\n\n[{character.service.build_reminder()}]"
-        )
-        history = self._fit_to_context(
-            system_prompt, self._store.recent(character.id, self._context_messages), latest
-        )
+        # Appended last, so the long static persona prefix stays cacheable by the model.
+        return prompt if memory.is_empty else f"{prompt}\n\n{render_memory(memory)}"
+
+    async def _ask_provider(self, character: Character, text: str) -> AssistantReply:
+        web = self._web_search
+        system_prompt = self._system_prompt(character)
+        recent = self._store.recent(character.id, self._context_messages)
+        instructions = character.service.build_reminder()
+        sources: list[WebSource] = []
+        query = await self._search_query(text, recent, system_prompt) if web is not None else ""
+        if query and web is not None:
+            findings = await self._look_up(web, query)
+            note = render_findings(findings) if findings is not None else SEARCH_FAILED_NOTE
+            instructions = f"{note}]\n\n[{instructions}"
+            if findings is not None:
+                sources = [WebSource(title=r.title, url=r.url) for r in findings.results]
+        reply = await self._complete(system_prompt, recent, text, instructions)
+        if sources:
+            reply = reply.model_copy(update={"sources": sources[:MAX_SOURCES]})
+
+        # Only store the turn once it succeeded, so failed turns don't pollute context.
+        # The assistant turn is stored as the full JSON reply: models imitate the history,
+        # and plain-text past turns made gpt-oss return empty answers under a JSON schema.
+        user_message = ChatMessage(role="user", content=text)
+        assistant_message = ChatMessage(role="assistant", content=reply.model_dump_json())
+        self._store.add(character.id, [user_message, assistant_message])
+        return reply
+
+    async def _complete(
+        self,
+        system_prompt: str,
+        recent: list[ChatMessage],
+        text: str,
+        instructions: str,
+    ) -> AssistantReply:
+        # The per-turn instructions ride inside the latest user turn (and are never stored):
+        # chat templates move system messages to the top (gpt-oss, qwen3) or drop them unless
+        # a user message comes last (mistral-nemo dropped the whole persona), so this is the
+        # only place every model reads them right before answering.
+        return await self._request(system_prompt, recent, f"{text}\n\n[{instructions}]")
+
+    async def _request(
+        self, system_prompt: str, recent: list[ChatMessage], latest_content: str
+    ) -> AssistantReply:
+        latest = ChatMessage(role="user", content=latest_content)
+        history = self._fit_to_context(system_prompt, recent, latest)
         context = ChatContext(
-            system_prompt=system_prompt,
-            messages=[*history, latest],
-            response_schema=REPLY_SCHEMA,
+            system_prompt=system_prompt, messages=[*history, latest], response_schema=REPLY_SCHEMA
         )
         log.info("Request started", extra={"fields": {"provider": self._provider.name}})
         raw = await self._call_with_timeout(context)
         reply = parse_assistant_reply(raw)
         log.info("Response received", extra={"fields": {"emotion": reply.emotion}})
-
-        # Only store the turn once it succeeded, so failed turns don't pollute context.
-        # The assistant turn is stored as the full JSON reply: models imitate the history,
-        # and plain-text past turns made gpt-oss return empty answers under a JSON schema.
-        assistant_message = ChatMessage(role="assistant", content=reply.model_dump_json())
-        self._store.add(character.id, [user_message, assistant_message])
         return reply
+
+    async def _search_query(self, text: str, recent: list[ChatMessage], system_prompt: str) -> str:
+        """ "Búscame..." is searched with the user's own words; anything else goes through
+        the decider (the character itself almost never chose to search)."""
+        explicit = explicit_search_query(text)
+        if explicit is not None or self._decider is None:
+            return explicit or ""
+        previous = [
+            (entry.role, entry.text)
+            for entry in map(_to_history_entry, recent[-DECIDER_CONTEXT_MESSAGES:])
+        ]
+        return await self._decider.decide(text, previous, system_prompt)
+
+    async def _look_up(self, web: WebSearch, query: str) -> WebFindings | None:
+        """Runs the model's web query; None if the search engine is unavailable."""
+        await self._publisher.publish(WebSearchStarted(query=query))
+        log.info("Web search requested", extra={"fields": {"chars": len(query)}})
+        try:
+            async with asyncio.timeout(WEB_SEARCH_TIMEOUT):
+                return await web.search(query)
+        except (WebSearchError, TimeoutError) as exc:
+            log.warning("Web search failed", extra={"fields": {"error": str(exc)[:200]}})
+        except Exception:
+            log.exception("Unexpected web search failure")
+        return None
 
     def _maybe_consolidate(self, character: Character) -> None:
         """Folds messages about to leave the recent window into long-term memory, in the
@@ -374,6 +539,8 @@ class ConversationService:
         await self._publisher.publish(
             AssistantMessage(
                 text=reply.speech,
+                content=reply.content,
+                sources=reply.sources,
                 emotion=reply.emotion,
                 emotion_intensity=reply.emotion_intensity,
                 gesture=reply.gesture,
@@ -399,5 +566,10 @@ def _to_history_entry(message: ChatMessage) -> HistoryEntry:
     except ValidationError:
         return HistoryEntry(role="assistant", text=message.content)
     return HistoryEntry(
-        role="assistant", text=reply.speech, emotion=reply.emotion, gesture=reply.gesture
+        role="assistant",
+        text=reply.speech,
+        emotion=reply.emotion,
+        gesture=reply.gesture,
+        content=reply.content,
+        sources=reply.sources,
     )

@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -14,8 +16,11 @@ from app.models.protocol import (
     SelectCharacter,
     SelectModel,
     SessionReady,
+    SetInitiative,
     SetVoice,
     SpeechFinished,
+    UserActivity,
+    UserAudio,
     UserMessage,
     client_event_adapter,
 )
@@ -32,6 +37,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     await websocket.accept()
     connections.add(websocket)
     await connections.send(websocket, await _session_ready(container))
+    container.initiative.client_connected(websocket)
 
     pending: set[asyncio.Task[None]] = set()
     try:
@@ -54,6 +60,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         pass
     finally:
         connections.remove(websocket)
+        container.initiative.client_disconnected(websocket)
         for task in pending:
             task.cancel()
         if connections.client_count == 0:
@@ -76,6 +83,21 @@ async def _dispatch(container: AppContainer, websocket: WebSocket, event: Client
                 await container.conversation.switch_model(model)
             case SetVoice(enabled=enabled):
                 await container.speech.set_enabled(enabled)
+            case SetInitiative(enabled=enabled):
+                await container.initiative.set_enabled(enabled)
+            case UserActivity(active=active):
+                container.initiative.set_user_active(websocket, active)
+            case UserAudio(audio=audio):
+                try:
+                    recording = base64.b64decode(audio, validate=True)
+                except (binascii.Error, ValueError):
+                    await _send_error(
+                        container,
+                        websocket,
+                        ErrorEvent(code=ErrorCode.INVALID_MESSAGE, message="Invalid audio data"),
+                    )
+                    return
+                await container.conversation.handle_user_audio(recording)
     except AppError as exc:
         await _send_error(container, websocket, ErrorEvent(code=exc.code, message=exc.message))
     except Exception:
@@ -109,6 +131,8 @@ async def _session_ready(container: AppContainer) -> SessionReady:
         ai_model_loading=conversation.model_loading,
         voice_available=container.speech.available(),
         voice_enabled=container.speech.enabled,
+        mic_available=container.speech.mic_available(),
+        initiative_enabled=container.initiative.enabled,
         privacy=container.settings.privacy,
         state=container.state.phase,
     )

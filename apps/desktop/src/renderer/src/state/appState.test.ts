@@ -7,6 +7,8 @@ import {
   initialAppState,
   selectCanClearConversation,
   selectCanSend,
+  selectCanTalk,
+  selectListenMode,
   selectCanSwitchModel,
   selectDisplayStatus,
 } from './appState'
@@ -25,7 +27,7 @@ describe('appReducer', () => {
           type: 'server_event',
           event: {
             type: 'session_ready',
-            protocol_version: 5,
+            protocol_version: 6,
             character_id: 'akari',
             character_name: 'Akari',
             characters: [
@@ -44,7 +46,14 @@ describe('appReducer', () => {
             ai_model_loading: false,
             voice_available: true,
             voice_enabled: true,
-            privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+            mic_available: false,
+            initiative_enabled: false,
+            privacy: {
+              microphone_enabled: false,
+              camera_enabled: false,
+              remote_vision_enabled: false,
+              web_search_enabled: false,
+            },
             state: 'idle',
           },
         },
@@ -73,7 +82,14 @@ describe('appReducer', () => {
         modelLoading: false,
         voiceAvailable: false,
         voiceEnabled: true,
-        privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+        micAvailable: false,
+        initiativeEnabled: false,
+        privacy: {
+          microphone_enabled: false,
+          camera_enabled: false,
+          remote_vision_enabled: false,
+          web_search_enabled: false,
+        },
       },
       emotion: 'happy',
       lastError: 'old error',
@@ -114,7 +130,14 @@ describe('appReducer', () => {
         modelLoading: false,
         voiceAvailable: false,
         voiceEnabled: true,
-        privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+        micAvailable: false,
+        initiativeEnabled: false,
+        privacy: {
+          microphone_enabled: false,
+          camera_enabled: false,
+          remote_vision_enabled: false,
+          web_search_enabled: false,
+        },
       },
       emotion: 'happy',
     }
@@ -149,7 +172,14 @@ describe('appReducer', () => {
         modelLoading: false,
         voiceAvailable: false,
         voiceEnabled: true,
-        privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+        micAvailable: false,
+        initiativeEnabled: false,
+        privacy: {
+          microphone_enabled: false,
+          camera_enabled: false,
+          remote_vision_enabled: false,
+          web_search_enabled: false,
+        },
       },
     }
     expect(selectCanSwitchModel(ready)).toBe(true)
@@ -178,7 +208,7 @@ describe('appReducer', () => {
           type: 'server_event',
           event: {
             type: 'session_ready',
-            protocol_version: 5,
+            protocol_version: 6,
             character_id: 'akari',
             character_name: 'Akari',
             characters: [],
@@ -190,7 +220,14 @@ describe('appReducer', () => {
             ai_model_loading: false,
             voice_available: false,
             voice_enabled: true,
-            privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+            mic_available: false,
+            initiative_enabled: false,
+            privacy: {
+              microphone_enabled: false,
+              camera_enabled: false,
+              remote_vision_enabled: false,
+              web_search_enabled: false,
+            },
             state: 'idle',
           },
         },
@@ -200,10 +237,141 @@ describe('appReducer', () => {
     expect(base.session?.voiceAvailable).toBe(false)
     const changed = appReducer(base, {
       type: 'server_event',
-      event: { type: 'voice_changed', available: true, enabled: false },
+      event: { type: 'voice_changed', available: true, enabled: false, mic_available: true },
     })
     expect(changed.session?.voiceAvailable).toBe(true)
     expect(changed.session?.voiceEnabled).toBe(false)
+  })
+
+  it('push-to-talk: recording, transcribing, then the transcript joins the chat', () => {
+    let state = appReducer(connected, { type: 'mic_changed', mic: 'recording' })
+    expect(state.mic).toBe('recording')
+    state = appReducer(state, { type: 'mic_changed', mic: 'transcribing' })
+    state = appReducer(state, {
+      type: 'server_event',
+      event: { type: 'user_transcript', text: 'hola, ¿qué tal?' },
+    })
+    expect(state.mic).toBe('idle')
+    expect(state.messages.at(-1)).toMatchObject({ role: 'user', text: 'hola, ¿qué tal?' })
+  })
+
+  it('an empty transcript adds no message, only a gentle notice', () => {
+    const state = appReducer(
+      { ...connected, mic: 'transcribing' },
+      { type: 'server_event', event: { type: 'user_transcript', text: '' } },
+    )
+    expect(state.messages).toEqual([])
+    expect(state.notice).toMatch(/No te entendí/)
+    expect(state.mic).toBe('idle')
+  })
+
+  it('a transcription error frees the microphone', () => {
+    const state = appReducer(
+      { ...connected, mic: 'transcribing' },
+      {
+        type: 'server_event',
+        event: { type: 'error', code: 'transcription_failed', message: 'falló' },
+      },
+    )
+    expect(state.mic).toBe('idle')
+    expect(state.lastError).toBe('falló')
+  })
+
+  it('can talk only when the microphone is available and nothing else is going on', () => {
+    const session = {
+      characterId: 'akari',
+      characterName: 'Akari',
+      characters: [],
+      aiProvider: 'ollama',
+      aiIsRemote: false,
+      aiModel: null,
+      aiModels: [],
+      modelLoading: false,
+      voiceAvailable: true,
+      voiceEnabled: true,
+      micAvailable: true,
+      initiativeEnabled: false,
+      privacy: {
+        microphone_enabled: true,
+        camera_enabled: false,
+        remote_vision_enabled: false,
+        web_search_enabled: false,
+      },
+    }
+    expect(selectCanTalk({ ...connected, session })).toBe(true)
+    expect(selectCanTalk({ ...connected, session: { ...session, micAvailable: false } })).toBe(false)
+    expect(selectCanTalk({ ...connected, session, phase: 'thinking' })).toBe(false)
+    expect(selectCanTalk({ ...connected, session, mic: 'transcribing' })).toBe(false)
+    expect(selectCanTalk({ ...connected, session, handsFree: true })).toBe(false)
+  })
+
+  it('only listens hands-free when the character is neither thinking nor talking', () => {
+    const open: AppState = { ...connected, handsFree: true }
+    expect(selectListenMode(open, false)).toBe('listen')
+    expect(selectListenMode({ ...open, mic: 'recording' }, false)).toBe('listen')
+    expect(selectListenMode({ ...open, mic: 'transcribing' }, true)).toBe('paused')
+    expect(selectListenMode({ ...open, phase: 'thinking' }, true)).toBe('paused')
+    expect(selectListenMode({ ...open, phase: 'speaking' }, false)).toBe('paused')
+    expect(selectListenMode({ ...open, phase: 'speaking' }, true)).toBe('interrupt')
+    expect(selectListenMode({ ...open, connection: 'disconnected' }, true)).toBe('paused')
+  })
+
+  it('does not announce every noise hands-free could not understand', () => {
+    const noise = { type: 'server_event', event: { type: 'user_transcript', text: '' } } as const
+    const heard: AppState = { ...connected, mic: 'transcribing' }
+    expect(appReducer(heard, noise).notice).toContain('No te entendí')
+    const open = appReducer({ ...heard, handsFree: true }, noise)
+    expect(open).toMatchObject({ notice: null, mic: 'idle' })
+  })
+
+  it('keeps the detailed help that comes with an answer', () => {
+    const state = appReducer(connected, {
+      type: 'server_event',
+      event: {
+        type: 'assistant_message',
+        text: 'Mira, genio.',
+        content: '```bash\nls\n```',
+        emotion: 'annoyed',
+        emotion_intensity: 0.5,
+        gesture: 'none',
+        look_at_user: true,
+        utterance_id: 3,
+        voice: false,
+      },
+    })
+    expect(state.messages.at(-1)).toMatchObject({ text: 'Mira, genio.', content: '```bash\nls\n```' })
+  })
+
+  it('shows a web search while it runs and keeps the sources of the answer', () => {
+    const searching = appReducer(connected, {
+      type: 'server_event',
+      event: { type: 'web_search', query: 'arch linux codecs' },
+    })
+    expect(searching.searching).toBe('arch linux codecs')
+    const answered = appReducer(searching, {
+      type: 'server_event',
+      event: {
+        type: 'assistant_message',
+        text: 'Esto encontré.',
+        content: '- ffmpeg',
+        sources: [{ title: 'ArchWiki', url: 'https://wiki.archlinux.org/' }],
+        emotion: 'happy',
+        emotion_intensity: 0.5,
+        gesture: 'none',
+        look_at_user: true,
+        utterance_id: 4,
+        voice: false,
+      },
+    })
+    expect(answered.searching).toBeNull()
+    expect(answered.messages.at(-1)).toMatchObject({
+      sources: [{ title: 'ArchWiki', url: 'https://wiki.archlinux.org/' }],
+    })
+    const failed = appReducer(searching, {
+      type: 'server_event',
+      event: { type: 'error', code: 'ai_timeout', message: 'Tardó demasiado' },
+    })
+    expect(failed.searching).toBeNull()
   })
 
   it('tracks a full turn', () => {

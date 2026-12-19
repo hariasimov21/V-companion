@@ -1,13 +1,17 @@
 [project]
 name = "waifu-tts"
 version = "0.1.0"
-description = "Local text-to-speech service (Qwen3-TTS voice cloning via qwentts.cpp) for the virtual companion"
+description = "Local voice service for the virtual companion: speaks (Qwen3-TTS via qwentts.cpp) and listens (faster-whisper)"
 requires-python = ">=3.12"
 dependencies = [
     # qwentts.cpp (GGML + CUDA): Qwen3-TTS quantized, 6-8x real time, no PyTorch needed.
     # Not on PyPI for Linux: `make setup-tts` adds the wheel index (CUDA 12.8 build).
     "qwentts-cpp-python==0.5.0+cu128",
     "numpy>=1.26",
+    # Listening (speech-to-text): Whisper via CTranslate2, also without PyTorch.
+    "faster-whisper==1.2.1",
+    # av 16+ dropped open(metadata_errors=...), which faster-whisper 1.2.1 still passes.
+    "av>=11,<16",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pyyaml>=6.0",

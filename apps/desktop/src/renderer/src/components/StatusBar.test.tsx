@@ -32,7 +32,14 @@ describe('StatusBar', () => {
             modelLoading: false,
             voiceAvailable: false,
             voiceEnabled: true,
-            privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+            micAvailable: false,
+            initiativeEnabled: false,
+            privacy: {
+              microphone_enabled: false,
+              camera_enabled: false,
+              remote_vision_enabled: false,
+              web_search_enabled: false,
+            },
           },
         }}
       />,
@@ -41,8 +48,9 @@ describe('StatusBar', () => {
     expect(screen.getByText('AI: openai (remote)')).toBeTruthy()
   })
 
-  it('toggles the voice when available', () => {
+  it('keeps the audio settings behind the 🎧 Audio button', () => {
     const onToggleVoice = vi.fn()
+    const onVoiceVolume = vi.fn()
     const session = {
       characterId: 'akari',
       characterName: 'Akari',
@@ -54,33 +62,66 @@ describe('StatusBar', () => {
       modelLoading: false,
       voiceAvailable: true,
       voiceEnabled: true,
-      privacy: { microphone_enabled: false, camera_enabled: false, remote_vision_enabled: false },
+      micAvailable: false,
+      initiativeEnabled: false,
+      privacy: {
+        microphone_enabled: false,
+        camera_enabled: false,
+        remote_vision_enabled: false,
+        web_search_enabled: false,
+      },
     }
-    const { rerender } = render(
-      <StatusBar state={{ ...initialAppState, connection: 'connected', session }} onToggleVoice={onToggleVoice} />,
-    )
-    fireEvent.click(screen.getByText('Voz ON'))
-    expect(onToggleVoice).toHaveBeenCalledWith(false)
-
-    const onVoiceVolume = vi.fn()
-    rerender(
+    render(
       <StatusBar
         state={{ ...initialAppState, connection: 'connected', session }}
+        onToggleVoice={onToggleVoice}
         voiceVolume={0.8}
         onVoiceVolume={onVoiceVolume}
       />,
     )
-    const slider = screen.getByLabelText<HTMLInputElement>('Volumen de la voz')
-    expect(screen.getByText('80%')).toBeTruthy()
-    fireEvent.change(slider, { target: { value: '1.2' } })
-    expect(onVoiceVolume).toHaveBeenCalledWith(1.2)
+    expect(screen.queryByLabelText('Volumen de la voz')).toBeNull() // closed by default
 
-    rerender(
+    fireEvent.click(screen.getByText('🎧 Audio'))
+    fireEvent.click(screen.getByLabelText('Hablar en voz alta'))
+    expect(onToggleVoice).toHaveBeenCalledWith(false)
+    expect(screen.getByText('80%')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Volumen de la voz'), { target: { value: '1.2' } })
+    expect(onVoiceVolume).toHaveBeenCalledWith(1.2)
+    expect(screen.getByText(/PRIVACY_MICROPHONE_ENABLED=true/)).toBeTruthy() // mic is off
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByLabelText('Volumen de la voz')).toBeNull()
+  })
+
+  it('turns the initiative on and off', () => {
+    const onToggleInitiative = vi.fn()
+    const session = {
+      characterId: 'akari',
+      characterName: 'Akari',
+      characters: [],
+      aiProvider: 'ollama',
+      aiIsRemote: false,
+      aiModel: null,
+      aiModels: [],
+      modelLoading: false,
+      voiceAvailable: true,
+      voiceEnabled: true,
+      micAvailable: false,
+      initiativeEnabled: false,
+      privacy: {
+        microphone_enabled: false,
+        camera_enabled: false,
+        remote_vision_enabled: false,
+        web_search_enabled: false,
+      },
+    }
+    render(
       <StatusBar
-        state={{ ...initialAppState, connection: 'connected', session: { ...session, voiceAvailable: false } }}
-        onToggleVoice={onToggleVoice}
+        state={{ ...initialAppState, connection: 'connected', session }}
+        onToggleInitiative={onToggleInitiative}
       />,
     )
-    expect(screen.getByText<HTMLButtonElement>('Voz —').disabled).toBe(true)
+    fireEvent.click(screen.getByText('💬 Iniciativa OFF'))
+    expect(onToggleInitiative).toHaveBeenCalledWith(true)
   })
 })

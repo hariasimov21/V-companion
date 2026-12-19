@@ -1,4 +1,5 @@
-"""Client for the local TTS service (apps/tts). Audio comes back as streamed raw PCM."""
+"""Client for the local voice service (apps/tts): it speaks (streamed raw PCM back) and
+listens (a recording in, its transcription out)."""
 
 from collections.abc import AsyncIterator
 
@@ -8,10 +9,16 @@ from app.core.errors import AppError, ErrorCode
 
 # Generation streams for as long as the reply lasts; only connecting must be quick.
 STREAM_TIMEOUT = httpx.Timeout(120.0, connect=3.0)
+# A push-to-talk sentence transcribes in ~0.5 s; allow for a long one on a busy GPU.
+TRANSCRIBE_TIMEOUT = httpx.Timeout(30.0, connect=3.0)
 
 
 class TTSUnavailableError(AppError):
     code = ErrorCode.INTERNAL_ERROR
+
+
+class TranscriptionError(AppError):
+    code = ErrorCode.TRANSCRIPTION_FAILED
 
 
 class TTSClient:
@@ -20,12 +27,30 @@ class TTSClient:
             base_url=base_url, timeout=httpx.Timeout(5.0, connect=2.0), transport=transport
         )
 
-    async def is_ready(self) -> bool:
+    async def health(self) -> tuple[bool, bool]:
+        """(speaking ready, listening ready). Both False while the service is down."""
         try:
             response = await self._client.get("/health")
-            return response.is_success and response.json().get("ready") is True
+            data = response.json() if response.is_success else {}
         except (httpx.HTTPError, ValueError):
-            return False
+            return False, False
+        return data.get("ready") is True, data.get("stt_ready") is True
+
+    async def transcribe(self, recording: bytes, language: str) -> str:
+        try:
+            response = await self._client.post(
+                "/transcribe",
+                params={"language": language},
+                content=recording,
+                headers={"Content-Type": "application/octet-stream"},
+                timeout=TRANSCRIBE_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise TranscriptionError("The voice service is not reachable") from exc
+        if response.is_error:
+            raise TranscriptionError(f"Could not transcribe the recording ({response.status_code})")
+        text = response.json().get("text")
+        return text.strip() if isinstance(text, str) else ""
 
     async def stream(
         self, character_id: str, text: str, language: str

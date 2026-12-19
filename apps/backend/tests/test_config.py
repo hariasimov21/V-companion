@@ -116,7 +116,19 @@ def test_reply_length_shapes_format_and_reminder(tmp_path: Path) -> None:
     reminder = service.build_reminder()
     assert "you are Testy (Gata sarcástica)" in reminder
     assert "4-6 sentences" in reminder
-    assert "short" not in service.build_system_prompt().split("Respond ONLY")[1]
+    assert "out loud: short" not in service.build_system_prompt()  # length comes from reply_length
+
+
+def test_prompt_separates_spoken_speech_from_detailed_content(character_file: Path) -> None:
+    service = CharacterService(load_character_config(character_file))
+    prompt = service.build_system_prompt()
+    assert '"content": string' in prompt
+    assert "NOT read aloud" in prompt
+    assert "put those fully and correctly in content" in service.build_reminder()
+    # The answer itself must be spoken, not left only in the chat.
+    assert "say the actual answer in speech" in service.build_reminder()
+    assert "real answer to what the user asked" in prompt
+    assert "never offer generic help" not in service.build_reminder()
 
 
 def test_reply_length_defaults_to_medium(character_file: Path) -> None:

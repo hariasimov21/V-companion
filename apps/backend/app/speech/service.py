@@ -19,7 +19,7 @@ from app.core.logging import get_logger
 from app.memory.store import ConversationStore
 from app.models.protocol import ServerEvent, SpeechAudio, SpeechEnd, VoiceChanged
 from app.speech.text import speakable_text
-from app.speech.tts_client import TTSClient, TTSUnavailableError
+from app.speech.tts_client import TranscriptionError, TTSClient, TTSUnavailableError
 
 log = get_logger("tts")
 
@@ -45,6 +45,7 @@ class SpeechService:
         publisher: EventPublisher,
         characters_dir: Path,
         enabled_by_default: bool = True,
+        microphone_allowed: bool = False,
     ) -> None:
         self._client = client
         self._store = store
@@ -53,6 +54,9 @@ class SpeechService:
         saved = store.get_voice_enabled()
         self._enabled = enabled_by_default if saved is None else saved
         self._tts_ready = False
+        self._stt_ready = False
+        # Privacy switch (PRIVACY_MICROPHONE_ENABLED): without it nothing is ever transcribed.
+        self._microphone_allowed = microphone_allowed
         self._character: Character | None = None
         self._utterances = itertools.count(1)
         self._current: asyncio.Task[None] | None = None
@@ -72,11 +76,17 @@ class SpeechService:
         folder = self._characters_dir / character.id
         return (folder / "voice.wav").is_file() and (folder / "voice.txt").is_file()
 
+    def mic_available(self) -> bool:
+        """The user allowed the microphone and the speech-to-text model is loaded."""
+        return self._microphone_allowed and self._stt_ready
+
     def will_speak(self, character: Character) -> bool:
         return self._enabled and self._tts_ready and self.has_voice(character)
 
     def voice_changed_event(self) -> VoiceChanged:
-        return VoiceChanged(available=self.available(), enabled=self._enabled)
+        return VoiceChanged(
+            available=self.available(), enabled=self._enabled, mic_available=self.mic_available()
+        )
 
     def attach_character(self, character: Character) -> None:
         """Initial character, before any client is connected."""
@@ -93,6 +103,19 @@ class SpeechService:
         if not enabled:
             await self.cancel()
         await self._publisher.publish(self.voice_changed_event())
+
+    # --- listening ---------------------------------------------------------
+
+    async def transcribe(self, character: Character, recording: bytes) -> str:
+        if not self.mic_available():
+            raise TranscriptionError("The microphone is not available")
+        started = time.monotonic()
+        text = await self._client.transcribe(recording, character.service.config.character.language)
+        log.info(
+            "Transcribed",
+            extra={"fields": {"chars": len(text), "s": round(time.monotonic() - started, 2)}},
+        )
+        return text
 
     # --- speaking ----------------------------------------------------------
 
@@ -120,9 +143,11 @@ class SpeechService:
         audio_bytes = 0
         started = time.monotonic()
         try:
-            async for sample_rate, chunk in self._client.stream(
-                character.id, speakable_text(text) or "...", language
-            ):
+            spoken = speakable_text(text)
+            if not spoken:  # only a laugh or an emoji: nothing to say aloud
+                ok = True
+                return
+            async for sample_rate, chunk in self._client.stream(character.id, spoken, language):
                 pending += chunk
                 audio_bytes += len(chunk)
                 # Only whole 16-bit samples, in reasonably sized messages.
@@ -181,13 +206,14 @@ class SpeechService:
         self._monitor = asyncio.create_task(self._watch_health())
 
     async def _watch_health(self) -> None:
-        """The TTS model takes ~45 s to load and the service may start after the backend."""
+        """The models take a few seconds to load and the service may start after the backend."""
         while True:
-            ready = await self._client.is_ready()
-            if ready != self._tts_ready:
-                self._tts_ready = ready
-                log.info("TTS " + ("ready" if ready else "unavailable"))
+            tts, stt = await self._client.health()
+            if (tts, stt) != (self._tts_ready, self._stt_ready):
+                self._tts_ready, self._stt_ready = tts, stt
+                log.info("Voice service", extra={"fields": {"speaking": tts, "listening": stt}})
                 await self._publisher.publish(self.voice_changed_event())
+            ready = tts and stt
             await asyncio.sleep(HEALTH_POLL_READY_S if ready else HEALTH_POLL_LOADING_S)
 
     async def aclose(self) -> None:

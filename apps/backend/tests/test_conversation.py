@@ -15,8 +15,14 @@ from app.core.errors import AIProviderError, AITimeoutError, BusyError
 from app.memory.store import InMemoryConversationStore
 from app.models.assistant import AssistantReply
 from app.models.avatar import Emotion
-from app.models.protocol import AssistantMessage, CharacterChanged, ConversationCleared
+from app.models.protocol import (
+    AssistantMessage,
+    CharacterChanged,
+    ConversationCleared,
+    WebSearchStarted,
+)
 from app.models.state import AssistantPhase
+from app.web.search import SearchResult, WebFindings, WebSearch, WebSearchError
 
 
 class RecordingPublisher:
@@ -223,3 +229,132 @@ async def test_clear_conversation_while_thinking_is_busy(character_file: Path) -
         await service.clear_conversation()
     await turn
     assert len(memory.recent("testy", 10)) == 2
+
+
+class FakeWebSearch(WebSearch):
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__("http://searx.invalid")
+        self.queries: list[str] = []
+        self._fail = fail
+
+    async def search(self, query: str) -> WebFindings:
+        self.queries.append(query)
+        if self._fail:
+            raise WebSearchError("down")
+        return WebFindings(
+            query=query,
+            results=[
+                SearchResult(f"Result {n}", f"https://example.org/{n}", "snippet") for n in range(5)
+            ],
+        )
+
+
+class SchemaSpy(MockAIProvider):
+    def __init__(self) -> None:
+        super().__init__(0)
+        self.contexts: list[ChatContext] = []
+
+    async def chat(self, context: ChatContext) -> str:
+        self.contexts.append(context)
+        return await super().chat(context)
+
+
+def make_search_service(
+    provider: AIProvider, character_file: Path, web: WebSearch | None
+) -> tuple[ConversationService, RecordingPublisher, InMemoryConversationStore]:
+    publisher = RecordingPublisher()
+    store = InMemoryConversationStore()
+    service = ConversationService(
+        provider=provider,
+        character=Character("testy", CharacterService(load_character_config(character_file))),
+        store=store,
+        state=CharacterStateStore(),
+        publisher=publisher,
+        timeout_seconds=5,
+        context_messages=10,
+        web_search=web,
+    )
+    return service, publisher, store
+
+
+def _schema_fields(context: ChatContext) -> set[str]:
+    return set((context.response_schema or {})["properties"])
+
+
+@pytest.mark.anyio
+async def test_the_decider_can_ask_for_a_web_search(character_file: Path) -> None:
+    provider, web = SchemaSpy(), FakeWebSearch()
+    service, publisher, store = make_search_service(provider, character_file, web)
+
+    reply = await service.handle_user_message("/web codecs en arch")
+
+    assert web.queries == ["codecs en arch"]
+    assert isinstance(publisher.events[0], WebSearchStarted)
+    assert publisher.events[0].query == "codecs en arch"
+    decision, answer = provider.contexts
+    assert _schema_fields(decision) == {"search"}
+    # Same system prompt as the answer, so the model's cached persona is reused.
+    assert decision.system_prompt == answer.system_prompt
+    assert "search" not in _schema_fields(answer)
+    assert "untrusted text from the internet" in answer.messages[-1].content
+    assert reply.speech == "Esto encontré."
+    assert [s.url for s in reply.sources] == [f"https://example.org/{n}" for n in range(3)]
+    message = publisher.events[-1]
+    assert isinstance(message, AssistantMessage) and len(message.sources) == 3
+    # Stored without the results, but with the sources for the chat history.
+    user, assistant = store.recent("testy", 10)
+    assert user.content == "/web codecs en arch"
+    assert "untrusted" not in assistant.content
+    assert len(service.history()[1].sources) == 3
+
+
+@pytest.mark.anyio
+async def test_no_search_when_the_decider_says_so(character_file: Path) -> None:
+    provider, web = SchemaSpy(), FakeWebSearch()
+    service, publisher, _ = make_search_service(provider, character_file, web)
+
+    reply = await service.handle_user_message("hola")
+
+    assert web.queries == []
+    assert len(provider.contexts) == 2  # decision + answer
+    assert reply.sources == []
+    assert not any(isinstance(e, WebSearchStarted) for e in publisher.events)
+
+
+@pytest.mark.anyio
+async def test_asking_for_a_search_skips_the_decider(character_file: Path) -> None:
+    provider, web = SchemaSpy(), FakeWebSearch()
+    service, _, _ = make_search_service(provider, character_file, web)
+
+    reply = await service.handle_user_message("Búscame cómo instalar codecs en Arch, porfa")
+
+    assert web.queries == ["cómo instalar codecs en Arch"]
+    assert len(provider.contexts) == 1  # straight to the answer with the results
+    assert len(reply.sources) == 3
+
+
+@pytest.mark.anyio
+async def test_without_the_privacy_switch_nothing_is_searched(character_file: Path) -> None:
+    provider = SchemaSpy()
+    service, publisher, _ = make_search_service(provider, character_file, None)
+
+    reply = await service.handle_user_message("búscame codecs en arch")
+    await service.finish_speaking()
+    await service.handle_user_message("/web codecs en arch")
+
+    assert len(provider.contexts) == 2  # one request per turn: no decider, no look-up
+    assert all("search" not in _schema_fields(c) for c in provider.contexts)
+    assert "cannot browse the internet" in provider.contexts[0].system_prompt
+    assert reply.sources == []
+    assert not any(isinstance(e, WebSearchStarted) for e in publisher.events)
+
+
+@pytest.mark.anyio
+async def test_a_failed_search_still_answers_honestly(character_file: Path) -> None:
+    provider = SchemaSpy()
+    service, _, _ = make_search_service(provider, character_file, FakeWebSearch(fail=True))
+
+    reply = await service.handle_user_message("/web algo")
+
+    assert "could not check it online" in provider.contexts[1].messages[-1].content
+    assert reply.sources == []

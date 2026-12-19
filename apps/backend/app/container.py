@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from app.ai.base import AIProvider
 from app.ai.factory import create_ai_provider
 from app.api.connection_manager import ConnectionManager
+from app.behavior.service import InitiativeService
 from app.character.registry import CharacterRegistry
 from app.character.state import CharacterStateStore
 from app.config.settings import Settings
@@ -19,6 +20,7 @@ from app.models.protocol import StateChanged
 from app.models.state import AssistantPhase
 from app.speech.service import SpeechService
 from app.speech.tts_client import TTSClient
+from app.web.search import WebSearch
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,9 @@ class AppContainer:
     store: ConversationStore
     speech: SpeechService
     conversation: ConversationService
+    initiative: InitiativeService
+    # None while PRIVACY_WEB_SEARCH_ENABLED is off.
+    web_search: WebSearch | None = None
 
 
 def build_container(settings: Settings, provider: AIProvider | None = None) -> AppContainer:
@@ -60,8 +65,11 @@ def build_container(settings: Settings, provider: AIProvider | None = None) -> A
         publisher=connections,
         characters_dir=settings.characters_path,
         enabled_by_default=settings.voice_enabled,
+        microphone_allowed=settings.privacy.microphone_enabled,
     )
     speech.attach_character(characters.get(active_id))
+
+    web_search = WebSearch(settings.searxng_url) if settings.privacy.web_search_enabled else None
 
     conversation = ConversationService(
         provider=provider,
@@ -79,7 +87,17 @@ def build_container(settings: Settings, provider: AIProvider | None = None) -> A
         ),
         memory_batch=settings.memory_batch_messages,
         speech=speech,
+        web_search=web_search,
     )
     return AppContainer(
-        settings, provider, characters, state, connections, store, speech, conversation
+        settings,
+        provider,
+        characters,
+        state,
+        connections,
+        store,
+        speech,
+        conversation,
+        InitiativeService(conversation, store, connections),
+        web_search,
     )

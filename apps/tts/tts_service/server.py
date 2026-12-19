@@ -1,21 +1,31 @@
 """Local TTS HTTP service. Only the backend talks to it, on 127.0.0.1.
 
-    GET  /health -> {"ready": bool, "model": str, "error": str | null}
+    GET  /health -> {"ready": bool, "model": str, "error": str | null,
+                     "stt_ready": bool, "stt_model": str, "stt_error": str | null}
     POST /speak  {"character_id", "text", "language"} -> streamed raw PCM
          (16-bit little-endian, mono; sample rate in the X-Sample-Rate header)
+    POST /transcribe?language=es  <recorded audio bytes, e.g. webm/opus>
+         -> {"text": str, "audio_s": float, "elapsed_s": float}
 
-Engine: qwentts.cpp (GGML, CUDA) running Qwen3-TTS 0.6B Base quantized to 8 bits. Same
+Speaking:
+qwentts.cpp (GGML, CUDA) running Qwen3-TTS 0.6B Base quantized to 8 bits. Same
 voices as the PyTorch version (they sounded identical side by side), ~0.4 GB less VRAM,
 6-8x real time instead of ~3x, and no PyTorch install (~250 MB instead of 6.3 GB).
 
 All generation runs on one dedicated thread, one request at a time.
+
+Listening: faster-whisper large-v3-turbo on the GPU (int8): ~0.5 s per sentence with no
+errors on test lines, for ~0.5 GB of VRAM. It has its own thread, so a transcription never
+waits behind speech generation.
 """
 
 import asyncio
+import io
 import logging
 import os
 import queue
 import threading
+import time
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -24,7 +34,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -43,6 +53,12 @@ MODEL = os.environ.get("TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-Base")
 QUANT = os.environ.get("TTS_QUANT", "Q8_0")
 SAMPLE_RATE = 24000
 _END = object()
+
+STT_MODEL = os.environ.get("STT_MODEL", "large-v3-turbo")
+STT_DEVICE = os.environ.get("STT_DEVICE", "cuda")  # "cpu" frees ~0.5 GB of VRAM, ~2x slower
+STT_COMPUTE = os.environ.get("STT_COMPUTE", "int8_float16" if STT_DEVICE == "cuda" else "int8")
+# Push-to-talk recordings are short; this caps a stuck button at about a minute of opus.
+MAX_RECORDING_BYTES = 2_000_000
 
 
 class SpeakRequest(BaseModel):
@@ -141,6 +157,55 @@ class Engine:
         return iterate()
 
 
+class Listener:
+    """Speech-to-text with faster-whisper, on its own thread."""
+
+    def __init__(self) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stt")
+        self._model: Any = None
+        self.error: str | None = None
+
+    @property
+    def ready(self) -> bool:
+        return self._model is not None
+
+    def start(self) -> None:
+        self._executor.submit(self._load)
+
+    def _load(self) -> None:
+        try:
+            from faster_whisper import WhisperModel
+
+            log.info("Loading Whisper %s on %s (first run downloads it)...", STT_MODEL, STT_DEVICE)
+            model = WhisperModel(STT_MODEL, device=STT_DEVICE, compute_type=STT_COMPUTE)
+            # The first transcription is ~1 s slower (CUDA warm-up): pay it now, not on the
+            # user's first sentence.
+            list(model.transcribe(np.zeros(16000, dtype=np.float32), language="es")[0])
+            self._model = model
+            log.info("STT ready")
+        except Exception as exc:  # pragma: no cover - depends on GPU/model files
+            log.exception("Could not load the STT model")
+            self.error = str(exc)[:300]
+
+    async def transcribe(self, recording: bytes, language: str) -> dict[str, object]:
+        return await asyncio.get_running_loop().run_in_executor(
+            self._executor, self._transcribe, recording, language
+        )
+
+    def _transcribe(self, recording: bytes, language: str) -> dict[str, object]:
+        from faster_whisper import decode_audio
+
+        started = time.monotonic()
+        audio = decode_audio(io.BytesIO(recording), sampling_rate=16000)
+        segments, _ = self._model.transcribe(audio, language=language, beam_size=1, vad_filter=True)
+        text = " ".join(segment.text.strip() for segment in segments).strip()
+        return {
+            "text": text,
+            "audio_s": round(len(audio) / 16000, 2),
+            "elapsed_s": round(time.monotonic() - started, 2),
+        }
+
+
 def _load_24k(voice: Voice) -> np.ndarray:
     """The reference clip as mono float32 at 24 kHz, what the model expects."""
     audio, rate = sf.read(voice.ref_audio, dtype="float32", always_2d=True)
@@ -164,12 +229,15 @@ def _drain(chunks: "queue.Queue[object]") -> None:
         pass
 
 
-def create_app(engine: Engine | None = None) -> FastAPI:
+def create_app(engine: Engine | None = None, listener: Listener | None = None) -> FastAPI:
     engine = engine or Engine()
+    listener = listener or Listener()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        engine.start()  # loads in the background: /health answers "not ready" meanwhile
+        # Both load in the background: /health answers "not ready" meanwhile.
+        engine.start()
+        listener.start()
         yield
 
     app = FastAPI(title="Virtual companion TTS", lifespan=lifespan)
@@ -177,7 +245,31 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, object]:
-        return {"ready": engine.ready, "model": f"{MODEL} {QUANT}", "error": engine.error}
+        return {
+            "ready": engine.ready,
+            "model": f"{MODEL} {QUANT}",
+            "error": engine.error,
+            "stt_ready": listener.ready,
+            "stt_model": f"{STT_MODEL} {STT_DEVICE}",
+            "stt_error": listener.error,
+        }
+
+    @app.post("/transcribe")
+    async def transcribe(
+        request: Request, language: str = Query(default="es", pattern=r"^[a-z]{2}$")
+    ) -> dict[str, object]:
+        if not listener.ready:
+            raise HTTPException(503, "The STT model is still loading")
+        recording = await request.body()
+        if not recording:
+            raise HTTPException(400, "Empty recording")
+        if len(recording) > MAX_RECORDING_BYTES:
+            raise HTTPException(413, "Recording too long")
+        try:
+            return await listener.transcribe(recording, language)
+        except Exception as exc:
+            log.warning("Could not transcribe: %s", exc)
+            raise HTTPException(400, "Could not decode or transcribe the recording") from exc
 
     @app.post("/speak")
     async def speak(request: SpeakRequest) -> StreamingResponse:

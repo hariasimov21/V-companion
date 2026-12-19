@@ -26,6 +26,9 @@ KEYWORD_REPLIES: dict[str, dict[str, object]] = {
 }
 
 ERROR_TRIGGER = "/error"
+# "/web <query>": the search decider (a request whose schema is {"search"}) asks for a web
+# search, like a real model deciding one is needed.
+SEARCH_TRIGGER = "/web"
 
 
 class MockAIProvider(AIProvider):
@@ -46,6 +49,15 @@ class MockAIProvider(AIProvider):
         last_user_text = last_user_content.split("\n\n[", 1)[0].lower()
         if last_user_text.strip() == ERROR_TRIGGER:
             raise AIProviderError("Simulated AI failure (mock provider)")
+        if "search" in (context.response_schema or {}).get("properties", {}):
+            # The app's search decider: "/web <query>" anywhere means "search this".
+            _, found, query = last_user_content.partition(SEARCH_TRIGGER)
+            return json.dumps({"search": query.strip() if found else ""}, ensure_ascii=False)
+        if "Web search results" in last_user_content:
+            return json.dumps(
+                {**DEFAULT_REPLY, "speech": "Esto encontré.", "content": "- resultado"},
+                ensure_ascii=False,
+            )
         return json.dumps(self._reply_for(last_user_text), ensure_ascii=False)
 
     async def analyze_image(self, image: ImageInput, prompt: str) -> str:

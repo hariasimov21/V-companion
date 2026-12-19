@@ -10,5 +10,10 @@
   { "type": "select_model", "model": "gpt-oss; rm -rf /" },
   { "type": "select_model", "model": "../../etc/passwd" },
   { "type": "set_voice" },
-  { "type": "set_voice", "enabled": "yes" }
+  { "type": "set_voice", "enabled": "yes" },
+  { "type": "user_audio", "mime": "audio/webm" },
+  { "type": "user_audio", "mime": "text/html", "audio": "PGgxPmhvbGE8L2gxPg==" },
+  { "type": "user_audio", "mime": "audio/webm", "audio": "" },
+  { "type": "set_initiative", "enabled": "yes" },
+  { "type": "user_activity" }
 ]

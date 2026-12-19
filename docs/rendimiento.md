@@ -118,6 +118,21 @@ Otros motores probados en español (2026-11-22): Kokoro (CPU, muy rápido pero u
 femenina en español), Chatterbox Multilingual (≈ tiempo real, 3,7 GB, sin mantenimiento) y
 Qwen3-TTS con la librería oficial (2–3,6× más lento que tiempo real).
 
+## Micrófono (Whisper)
+
+Transcripción local con faster-whisper. Medido el 2026-11-26 con 6 frases en español de las
+voces de los personajes (texto conocido), con qwen3 y la voz cargados:
+
+| Configuración | Tiempo por frase | Palabras erróneas | Memoria |
+|---|---|---|---|
+| **large-v3-turbo GPU int8 (actual)** | **~0,3–0,5 s** | **0 %** | **+0,5 GB VRAM** (GPU total ~15,8 de 16,3 GB) |
+| small CPU int8 | 1,2 s | 3,3 % | 0,8 GB RAM |
+| medium CPU int8 | 2,9 s | 1,6 % | 2 GB RAM |
+| large-v3-turbo CPU int8 | 4,0 s | 0 % | 2,2 GB RAM |
+
+Con `STT_DEVICE=cpu` el servicio de voz usa la CPU (por defecto `small` sería lo razonable:
+`STT_MODEL=small`). La grabación del navegador (webm/opus) ocupa ~5 veces menos que en WAV.
+
 ## Sin GPU (solo CPU)
 
 Prueba con mistral-nemo, el modelo más liviano, en el Ryzen 7 7800X3D:

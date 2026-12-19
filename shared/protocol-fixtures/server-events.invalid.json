@@ -25,6 +25,8 @@
   { "type": "speech_audio", "utterance_id": 7, "seq": -1, "sample_rate": 24000, "pcm": "" },
   { "type": "speech_end", "utterance_id": 7 },
   { "type": "voice_changed", "available": true },
+  { "type": "voice_changed", "available": true, "enabled": true },
+  { "type": "user_transcript" },
   { "type": "model_changed", "loading": false },
   { "type": "character_changed", "character_id": "mimi", "character_name": "Mimi" },
   {
@@ -41,7 +43,7 @@
   },
   {
     "type": "session_ready",
-    "protocol_version": 5,
+    "protocol_version": 7,
     "character_id": "akari",
     "character_name": "Akari",
     "characters": [{ "id": "akari" }],
@@ -50,5 +52,20 @@
     "ai_is_remote": false,
     "privacy": { "microphone_enabled": false, "camera_enabled": false, "remote_vision_enabled": false },
     "state": "idle"
+  },
+  { "type": "initiative_changed" },
+  { "type": "web_search" },
+  { "type": "web_search", "query": 42 },
+  {
+    "type": "assistant_message",
+    "text": "Hola, estoy funcionando.",
+    "content": "1. Abre la terminal.\n2. Ejecuta `sudo pacman -Syu`.",
+    "emotion": "happy",
+    "emotion_intensity": 0.8,
+    "gesture": "nod",
+    "look_at_user": true,
+    "utterance_id": 7,
+    "voice": true,
+    "sources": [{ "title": "Sin url" }]
   }
 ]

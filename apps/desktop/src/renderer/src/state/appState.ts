@@ -6,7 +6,9 @@ import type {
   HistoryEntry,
   PrivacySettings,
   ServerEvent,
+  WebSource,
 } from '../protocol/types'
+import type { ListenMode } from '../speech/HandsFreeListener'
 import type { ConnectionStatus } from '../websocket/BackendClient'
 
 export interface SessionInfo {
@@ -22,12 +24,29 @@ export interface SessionInfo {
   /** TTS ready and the active character has a voice. */
   voiceAvailable: boolean
   voiceEnabled: boolean
+  /** Microphone allowed (privacy setting) and speech-to-text loaded. */
+  micAvailable: boolean
+  /** The character may speak first. */
+  initiativeEnabled: boolean
   privacy: PrivacySettings
 }
 
+/** Microphone progress, local to this window (`opening` only happens in hands-free). */
+export type MicState = 'idle' | 'opening' | 'recording' | 'transcribing'
+
 export type ChatEntry =
   | { id: number; role: 'user'; text: string }
-  | { id: number; role: 'assistant'; text: string; emotion: Emotion; gesture: Gesture }
+  | {
+      id: number
+      role: 'assistant'
+      text: string
+      emotion: Emotion
+      gesture: Gesture
+      /** Detailed help in Markdown, shown below the spoken text. */
+      content: string
+      /** Web pages the reply was based on. */
+      sources: WebSource[]
+    }
 
 type Role = ChatEntry['role']
 type NewChatEntry = { [R in Role]: Omit<Extract<ChatEntry, { role: R }>, 'id'> }[Role]
@@ -40,6 +59,13 @@ export interface AppState {
   emotion: Emotion
   messages: ChatEntry[]
   lastError: string | null
+  /** A gentle, non-error message (e.g. "I didn't catch that"). */
+  notice: string | null
+  mic: MicState
+  /** The microphone stays open and sentences are sent without pressing anything. */
+  handsFree: boolean
+  /** Query the character is looking up on the internet right now. */
+  searching: string | null
   nextId: number
 }
 
@@ -47,6 +73,9 @@ export type AppAction =
   | { type: 'connection_changed'; status: ConnectionStatus }
   | { type: 'server_event'; event: ServerEvent }
   | { type: 'user_message_sent'; text: string }
+  | { type: 'mic_changed'; mic: MicState }
+  | { type: 'hands_free_changed'; on: boolean }
+  | { type: 'notice_shown'; text: string }
 
 export const initialAppState: AppState = {
   connection: 'disconnected',
@@ -55,6 +84,10 @@ export const initialAppState: AppState = {
   emotion: 'neutral',
   messages: [],
   lastError: null,
+  notice: null,
+  mic: 'idle',
+  handsFree: false,
+  searching: null,
   nextId: 1,
 }
 
@@ -81,9 +114,11 @@ function withHistory(state: AppState, history: HistoryEntry[]): AppState {
             text: entry.text,
             emotion: entry.emotion ?? 'neutral',
             gesture: entry.gesture ?? 'none',
+            content: entry.content ?? '',
+            sources: entry.sources ?? [],
           },
   )
-  return { ...state, messages, nextId: state.nextId + messages.length }
+  return { ...state, messages, searching: null, nextId: state.nextId + messages.length }
 }
 
 function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
@@ -104,6 +139,8 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
             modelLoading: event.ai_model_loading,
             voiceAvailable: event.voice_available,
             voiceEnabled: event.voice_enabled,
+            micAvailable: event.mic_available,
+            initiativeEnabled: event.initiative_enabled,
             privacy: event.privacy,
           },
         },
@@ -126,7 +163,7 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
       )
     case 'conversation_cleared':
       if (state.session?.characterId !== event.character_id) return state
-      return { ...state, messages: [], emotion: 'neutral', lastError: null }
+      return { ...state, messages: [], emotion: 'neutral', lastError: null, searching: null }
     case 'model_changed':
       return {
         ...state,
@@ -144,8 +181,27 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
           ...state.session,
           voiceAvailable: event.available,
           voiceEnabled: event.enabled,
+          micAvailable: event.mic_available,
         },
       }
+    case 'initiative_changed':
+      return {
+        ...state,
+        session: state.session && { ...state.session, initiativeEnabled: event.enabled },
+      }
+    case 'user_transcript':
+      // Broadcast to every window; only the one that recorded was waiting for it.
+      if (!event.text) {
+        // Hands-free hears coughs and doors too: not understanding them is not news.
+        if (state.handsFree) return { ...state, mic: 'idle' }
+        return { ...state, mic: 'idle', notice: 'No te entendí. Mantén pulsado y vuelve a hablar.' }
+      }
+      return appendMessage(
+        { ...state, mic: 'idle', notice: null, lastError: null },
+        { role: 'user', text: event.text },
+      )
+    case 'web_search':
+      return { ...state, searching: event.query }
     case 'speech_audio':
     case 'speech_end':
       return state // audio goes straight to the player, not through UI state
@@ -153,22 +209,48 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
       return { ...state, phase: event.state }
     case 'assistant_message':
       return appendMessage(
-        { ...state, emotion: event.emotion },
-        { role: 'assistant', text: event.text, emotion: event.emotion, gesture: event.gesture },
+        { ...state, emotion: event.emotion, searching: null },
+        {
+          role: 'assistant',
+          text: event.text,
+          emotion: event.emotion,
+          gesture: event.gesture,
+          content: event.content ?? '',
+          sources: event.sources ?? [],
+        },
       )
     case 'error':
-      return { ...state, lastError: event.message }
+      return {
+        ...state,
+        lastError: event.message,
+        searching: null,
+        mic: state.mic === 'transcribing' ? 'idle' : state.mic,
+      }
   }
 }
 
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case 'connection_changed':
-      return { ...state, connection: action.status }
+      return {
+        ...state,
+        connection: action.status,
+        // The transcript of a lost connection will never arrive.
+        mic: action.status !== 'connected' && state.mic === 'transcribing' ? 'idle' : state.mic,
+      }
     case 'server_event':
       return reduceServerEvent(state, action.event)
     case 'user_message_sent':
-      return appendMessage({ ...state, lastError: null }, { role: 'user', text: action.text })
+      return appendMessage(
+        { ...state, lastError: null, notice: null },
+        { role: 'user', text: action.text },
+      )
+    case 'notice_shown':
+      return { ...state, notice: action.text }
+    case 'hands_free_changed':
+      return { ...state, handsFree: action.on, mic: 'idle', notice: null }
+    case 'mic_changed':
+      return { ...state, mic: action.mic, ...(action.mic === 'recording' ? { notice: null } : {}) }
   }
 }
 
@@ -187,6 +269,23 @@ function isReady(state: AppState): boolean {
 
 export function selectCanSend(state: AppState): boolean {
   return isReady(state)
+}
+
+/** Push-to-talk can start: same rules as typing, plus the microphone being available. */
+export function selectCanTalk(state: AppState): boolean {
+  return (
+    isReady(state) &&
+    state.mic === 'idle' &&
+    !state.handsFree &&
+    Boolean(state.session?.micAvailable)
+  )
+}
+
+/** What an open hands-free microphone should do with what it hears right now. */
+export function selectListenMode(state: AppState, canInterrupt: boolean): ListenMode {
+  if (!isReady(state) || state.mic === 'transcribing') return 'paused'
+  if (state.phase === 'speaking') return canInterrupt ? 'interrupt' : 'paused'
+  return 'listen'
 }
 
 export function selectCanSwitchModel(state: AppState): boolean {

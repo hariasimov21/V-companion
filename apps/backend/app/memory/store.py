@@ -9,6 +9,7 @@ import json
 import sqlite3
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -92,6 +93,18 @@ class ConversationStore(Protocol):
 
     def set_voice_enabled(self, enabled: bool) -> None: ...
 
+    def get_initiative_enabled(self) -> bool | None: ...
+
+    def set_initiative_enabled(self, enabled: bool) -> None: ...
+
+    def get_initiative_log(self) -> str | None: ...
+
+    def set_initiative_log(self, value: str) -> None: ...
+
+    def last_user_message_at(self, character_id: str | None) -> datetime | None:
+        """When the user last wrote to this character (None: to any of them)."""
+        ...
+
     def close(self) -> None: ...
 
 
@@ -105,12 +118,15 @@ class InMemoryConversationStore:
         self._ids = itertools.count(1)
         self._long_term: dict[str, LongTermMemory] = {}
         self._app_values: dict[str, str] = {}
+        self._last_user: dict[str, datetime] = {}
 
     def recent(self, character_id: str, limit: int) -> list[ChatMessage]:
         return [m.message for m in list(self._messages[character_id])[-limit:]]
 
     def add(self, character_id: str, messages: list[ChatMessage]) -> None:
         self._messages[character_id].extend(StoredMessage(next(self._ids), m) for m in messages)
+        if any(m.role == "user" for m in messages):
+            self._last_user[character_id] = datetime.now(UTC)
 
     def older_than_recent(
         self, character_id: str, keep_recent: int, after_id: int
@@ -127,6 +143,7 @@ class InMemoryConversationStore:
 
     def clear(self, character_id: str) -> None:
         self._messages.pop(character_id, None)
+        self._last_user.pop(character_id, None)
         self._long_term.pop(character_id, None)
 
     def get_active_character(self) -> str | None:
@@ -147,6 +164,24 @@ class InMemoryConversationStore:
 
     def set_voice_enabled(self, enabled: bool) -> None:
         self._app_values["voice_enabled"] = "1" if enabled else "0"
+
+    def get_initiative_enabled(self) -> bool | None:
+        value = self._app_values.get("initiative_enabled")
+        return None if value is None else value == "1"
+
+    def set_initiative_enabled(self, enabled: bool) -> None:
+        self._app_values["initiative_enabled"] = "1" if enabled else "0"
+
+    def get_initiative_log(self) -> str | None:
+        return self._app_values.get("initiative_log")
+
+    def set_initiative_log(self, value: str) -> None:
+        self._app_values["initiative_log"] = value
+
+    def last_user_message_at(self, character_id: str | None) -> datetime | None:
+        if character_id is not None:
+            return self._last_user.get(character_id)
+        return max(self._last_user.values(), default=None)
 
     def close(self) -> None:
         pass
@@ -240,6 +275,28 @@ class SqliteConversationStore:
 
     def set_voice_enabled(self, enabled: bool) -> None:
         self._set_value("voice_enabled", "1" if enabled else "0")
+
+    def get_initiative_enabled(self) -> bool | None:
+        value = self._get_value("initiative_enabled")
+        return None if value is None else value == "1"
+
+    def set_initiative_enabled(self, enabled: bool) -> None:
+        self._set_value("initiative_enabled", "1" if enabled else "0")
+
+    def get_initiative_log(self) -> str | None:
+        return self._get_value("initiative_log")
+
+    def set_initiative_log(self, value: str) -> None:
+        self._set_value("initiative_log", value)
+
+    def last_user_message_at(self, character_id: str | None) -> datetime | None:
+        row = self._db.execute(
+            "SELECT created_at FROM messages WHERE role = 'user' "
+            "AND (? IS NULL OR character_id = ?) ORDER BY id DESC LIMIT 1",
+            (character_id, character_id),
+        ).fetchone()
+        # SQLite's CURRENT_TIMESTAMP is UTC without an offset.
+        return datetime.fromisoformat(row[0]).replace(tzinfo=UTC) if row else None
 
     def _get_value(self, key: str) -> str | None:
         row = self._db.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()

@@ -11,10 +11,11 @@ from pydantic import BaseModel, Field, StrictBool, TypeAdapter
 from app.character.registry import CHARACTER_ID_PATTERN
 from app.config.settings import PrivacySettings
 from app.core.errors import ErrorCode
+from app.models.assistant import WebSource
 from app.models.avatar import Emotion, Gesture
 from app.models.state import AssistantPhase
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 9
 # Ollama model names, e.g. "qwen3:14b" or "hf.co/user/repo:Q4_K_M".
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
 
@@ -59,8 +60,40 @@ class SetVoice(BaseModel):
     enabled: StrictBool
 
 
+class SetInitiative(BaseModel):
+    """Lets the character speak first, or not (remembered across restarts)."""
+
+    type: Literal["set_initiative"] = "set_initiative"
+    enabled: StrictBool
+
+
+class UserActivity(BaseModel):
+    """Whether the user is typing or recording, so the character does not speak over them."""
+
+    type: Literal["user_activity"] = "user_activity"
+    active: StrictBool
+
+
+class UserAudio(BaseModel):
+    """A push-to-talk recording (base64 of the browser's MediaRecorder output, e.g.
+    webm/opus). Transcribed locally and then handled like a typed message."""
+
+    type: Literal["user_audio"] = "user_audio"
+    mime: str = Field(max_length=60, pattern=r"^audio/[a-z0-9.+-]+(;\s*codecs=[a-z0-9.,-]+)?$")
+    # ~2 MB of audio once decoded: about a minute of opus.
+    audio: str = Field(min_length=4, max_length=2_700_000)
+
+
 ClientEvent = Annotated[
-    UserMessage | SpeechFinished | SelectCharacter | ClearConversation | SelectModel | SetVoice,
+    UserMessage
+    | SpeechFinished
+    | SelectCharacter
+    | ClearConversation
+    | SelectModel
+    | SetVoice
+    | SetInitiative
+    | UserActivity
+    | UserAudio,
     Field(discriminator="type"),
 ]
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -80,6 +113,10 @@ class HistoryEntry(BaseModel):
     text: str
     emotion: Emotion | None = None
     gesture: Gesture | None = None
+    # Detailed help (Markdown) attached to an assistant message; empty otherwise.
+    content: str = ""
+    # Web pages the reply was based on (after a web search).
+    sources: list[WebSource] = Field(default_factory=list)
 
 
 class SessionReady(BaseModel):
@@ -98,6 +135,10 @@ class SessionReady(BaseModel):
     # Voice: `available` = TTS service ready and the active character has a voice.
     voice_available: bool
     voice_enabled: bool
+    # Push-to-talk: microphone allowed in privacy settings and speech-to-text loaded.
+    mic_available: bool
+    # The character may speak first (see app/behavior).
+    initiative_enabled: bool
     privacy: PrivacySettings
     state: AssistantPhase
 
@@ -148,6 +189,28 @@ class VoiceChanged(BaseModel):
     type: Literal["voice_changed"] = "voice_changed"
     available: bool
     enabled: bool
+    mic_available: bool
+
+
+class InitiativeChanged(BaseModel):
+    type: Literal["initiative_changed"] = "initiative_changed"
+    enabled: bool
+
+
+class UserTranscript(BaseModel):
+    """What the user said in a recording (empty: nothing intelligible). Broadcast so every
+    client shows it in the chat; a non-empty transcript is then answered like text."""
+
+    type: Literal["user_transcript"] = "user_transcript"
+    text: str
+
+
+class WebSearchStarted(BaseModel):
+    """The character is looking something up on the internet (privacy indicator). The
+    answer follows as a normal assistant_message with its `sources`."""
+
+    type: Literal["web_search"] = "web_search"
+    query: str
 
 
 class StateChanged(BaseModel):
@@ -158,6 +221,10 @@ class StateChanged(BaseModel):
 class AssistantMessage(BaseModel):
     type: Literal["assistant_message"] = "assistant_message"
     text: str
+    # Detailed help in Markdown (steps, commands, code): shown in the chat, never spoken.
+    content: str = ""
+    # Web pages the reply was based on, when the character searched the internet.
+    sources: list[WebSource] = Field(default_factory=list)
     emotion: Emotion
     emotion_intensity: float = Field(ge=0.0, le=1.0)
     gesture: Gesture
@@ -181,6 +248,9 @@ ServerEvent = Annotated[
     | SpeechAudio
     | SpeechEnd
     | VoiceChanged
+    | InitiativeChanged
+    | UserTranscript
+    | WebSearchStarted
     | StateChanged
     | AssistantMessage
     | ErrorEvent,

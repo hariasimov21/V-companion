@@ -8,6 +8,8 @@ class ErrorCode(StrEnum):
     BUSY = "busy"
     UNKNOWN_CHARACTER = "unknown_character"
     UNKNOWN_MODEL = "unknown_model"
+    MICROPHONE_DISABLED = "microphone_disabled"
+    TRANSCRIPTION_FAILED = "transcription_failed"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -43,3 +45,7 @@ class BusyError(AppError):
 
 class UnknownModelError(AppError):
     code = ErrorCode.UNKNOWN_MODEL
+
+
+class MicrophoneDisabledError(AppError):
+    code = ErrorCode.MICROPHONE_DISABLED

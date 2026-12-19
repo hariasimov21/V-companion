@@ -111,13 +111,18 @@ usuario sale de `ERROR` directamente a `THINKING`.
 | **Voz en un servicio aparte (`apps/tts`)** | Necesita una librería nativa con CUDA (qwentts.cpp) que no pinta nada en el entorno del backend, y la generación vive en un único hilo, una petición a la vez. El backend lo consume por HTTP local (`/speak` devuelve PCM en streaming) y reenvía el audio por el WebSocket como `speech_audio`: React nunca habla con servicios de IA. Escucha en `127.0.0.1:8010` (el 8001 suele estar ocupado). |
 | **Qwen3-TTS: diseñar una vez, clonar siempre** | VoiceDesign (1.7B) inventa la voz desde una descripción en cada llamada, así que podría variar entre frases. Se diseña una muestra por personaje (`make voice`) y en tiempo real el modelo Base 0.6B la clona: voz constante. Las referencias (embedding de voz + códigos del códec) de todos los personajes se extraen al arrancar y se reutilizan, así que cada frase empieza a sonar en ~0,15 s. |
 | **qwentts.cpp a 8 bits en vez de PyTorch** | Comparado en la misma GPU: Q8_0 suena igual que BF16, usa ~0,4–0,8 GB menos, va a 6–8× tiempo real (PyTorch con CUDA graphs: ~3×, y bajaba a ~1,5× con la GPU casi llena, cortando el audio) y no necesita PyTorch (entorno de 300 MB en vez de 6,3 GB). El paquete no está en PyPI para Linux: `make setup-tts` lo instala desde el índice de wheels de faster-qwen3-tts (build CUDA 12.8). La ruta oficial `qwen-tts` era más lenta que tiempo real. |
+| **Voz corta, ayuda completa en el chat (`content`)** | Las reglas de personaje (habla natural, sin listas, 2–4 frases) hacían que un personaje programador respondiera con anécdotas en vez de pasos. La respuesta tiene ahora dos partes: `speech` (corta, en su estilo, se lee) y `content` (Markdown con la ayuda real, máx. ~250 palabras, no se lee). El recordatorio ya no dice "never offer generic help" sino "si te piden ayuda real, dala completa en content". La reserva de tokens para la respuesta subió a 1200. El chat renderiza `content` con react-markdown (sin HTML ni imágenes, enlaces solo https y fuera de la app) y botón Copiar en cada bloque de código. |
+| **Micrófono: pulsar para hablar, transcripción local en el servicio de voz** | El navegador graba solo mientras se mantiene pulsado (🎤 o barra espaciadora), con cancelación de eco, y envía la grabación comprimida (webm/opus) por el WebSocket. El backend la pasa a `apps/tts` `/transcribe` (faster-whisper large-v3-turbo, int8 en GPU: ~0,3 s por frase, ~0,5 GB; `av` fijado <16 porque faster-whisper 1.2.1 usa un argumento que av 16 eliminó). El texto se muestra como mensaje del usuario y sigue el mismo camino que lo escrito. Doble protección de privacidad: `PRIVACY_MICROPHONE_ENABLED` en el backend y, en Electron, solo se concede el permiso de audio. Pulsar para hablar evita el eco del personaje en el micrófono. |
+| **Manos libres: detección por volumen en el navegador, Whisper como juez** | Un AudioWorklet entrega el micrófono a 16 kHz y `SpeechDetector` busca inicio y fin por volumen sobre el ruido de fondo (fin: 0,9 s de silencio); `HandsFreeListener` añade 600 ms previos y envía un WAV como `user_audio`, sin cambiar el protocolo. No hace falta un modelo de VAD en el navegador: el filtro de voz de Whisper ya descarta los ruidos (texto vacío, sin aviso). Semidúplex por defecto: mientras el personaje piensa o habla se tira lo que se oye, porque la cancelación de eco no es fiable con altavoces; interrumpir es opcional. La captura usa un `AudioContext` sin dispositivo de salida para no depender de su reloj. `AudioSpeechPlayer` da por terminada una frase si el reloj del audio no avanza en 2 s: si no, una salida atascada dejaría el turno en "speaking" y el micrófono sordo. |
+| **Búsqueda en internet: SearXNG local + decisor aparte** | Sin tool calling (cada modelo de Ollama lo soporta distinto). Con `PRIVACY_WEB_SEARCH_ENABLED`, antes de responder un *decisor* (`app/web/decider.py`) pregunta al mismo modelo, con un esquema `{search}`, si el mensaje necesita buscar y con qué consulta. Primero se probó un campo `search` dentro de la respuesta del personaje: con la persona de ~6k tokens qwen3 casi nunca lo usaba (contestaba «Java 21» de memoria u *ofrecía* buscar); preguntado aparte acierta (versiones, precios, comercio, comandos: sí; charla, sentimientos, opiniones: no). El decisor usa **el mismo prompt de sistema** que el personaje y va la tarea en el mensaje: con un prompt propio Ollama perdía la caché de la persona y la charla pasaba de ~2 a ~3,7 s; así se queda en ~2–2,5 s. Las peticiones explícitas («búscame…», `app/web/intent.py`) van directas con las palabras del usuario. Luego `WebSearch` consulta SearXNG (Docker, solo `127.0.0.1:8888`), lee las 2 mejores páginas y el personaje responde una sola vez con los resultados entre delimitadores marcados como datos no confiables. Lectura de páginas segura: solo http(s), cada salto de redirección se resuelve y se descarta si apunta a una IP no pública, ≤1,5 MB, 5 s; se eligen los bloques que más mencionan la consulta (y bloques de código) hasta ~1200 caracteres por página. Las fuentes las pone el backend (nunca el modelo) y se guardan con la respuesta. Coste: +4–6 s cuando busca. |
+| **Iniciativa propia: reglas puras + servicio** (`app/behavior`) | `policy.py` decide sin reloj ni E/S (momentos, 30 min entre iniciativas, 6 al día, una sin respuesta); `service.py` comprueba cada 5 s y guarda el registro en `app_state`, así reiniciar no reinicia los límites. La frase se prepara **sin tomar el turno ni mostrar "pensando"**: cualquier acción del usuario (escribir, grabar, enviar, cambiar de personaje) la cancela. Si el modelo falla no se muestra error y se espera 5 min. Saludar al volver ignora un comentario previo sin respuesta (es otra visita), pero nunca hay dos saludos seguidos sin contestar. La nota al modelo cita los 2 últimos mensajes del usuario: sin ellos, qwen3 abría con frases genéricas o inventaba recuerdos. Solo se guarda la respuesta, no la nota. |
 | **La voz nunca bloquea el turno** | El texto se entrega primero; el audio se genera en segundo plano. Un mensaje nuevo del usuario, un cambio de personaje u «Olvidar» cancelan el audio en curso, y siempre se envía `speech_end` para que el cliente no espere para siempre. El cliente envía `speech_finished` al terminar de reproducir el audio real. |
 | **El historial se ajusta al contexto** | Con `num_ctx` 8k (para dejar VRAM a la voz) el historial podía desbordar y Ollama recortaría el *inicio* del prompt: la personalidad. `ConversationService` estima tokens (3 caracteres por token, conservador) y descarta los mensajes más antiguos que no quepan, dejando 600 tokens para la respuesta. |
 | **Modelo global, solo local, elegido en la app** | `select_model` solo acepta modelos de `/api/tags` con capacidad `completion` (y un patrón de nombre). Al cambiar: espera la consolidación de memoria en curso, descarga el modelo anterior (`keep_alive: 0`, dos no caben en 16 GB), precarga el nuevo y bloquea turnos (`busy`) mientras carga. La elección se guarda en `app_state.ai_model` y se restaura al arrancar si sigue instalado. `think` se envía solo a modelos con capacidad `thinking`, y los niveles (`low`…) solo a gpt-oss: qwen3 los trata como razonamiento completo (53 s frente a 0,7 s). Ajustes de muestreo por familia (`FAMILY_OPTIONS`): qwen3 lleva `presence_penalty: 1.0` porque copiaba frases de sus propias respuestas en bucle (muletillas en 8/12 respuestas → 3/12 al reproducir una conversación real). |
 | **Historial en SQLite** | `SqliteConversationStore` (`data/memory.sqlite3`) guarda todos los mensajes por personaje y el último personaje activo; al modelo solo van los últimos `SHORT_TERM_MEMORY_SIZE`. Las respuestas se guardan como el JSON completo (el historial en texto plano hacía que gpt-oss respondiera vacío). Sin hilos: las consultas son mínimas y locales. Memoria a largo plazo y Postgres/pgvector siguen pendientes (Fase 5). |
-| **Sin `docker-compose` aún** | No hay servicios externos que orquestar hasta Fase 5 (Postgres/pgvector). |
+| **Docker solo para SearXNG** (`infra/searxng/compose.yml`) | Es el único servicio externo; se arranca aparte con `make search`, ligado a `127.0.0.1`, con versión fijada y la clave generada en `data/` (no en el repo). El resto corre en local sin contenedores. |
 
-## Protocolo WebSocket (v5)
+## Protocolo WebSocket (v9)
 
 Definido en `apps/backend/app/models/protocol.py` y `apps/desktop/src/renderer/src/protocol/types.ts`.
 
@@ -128,7 +133,10 @@ Definido en `apps/backend/app/models/protocol.py` y `apps/desktop/src/renderer/s
 | `user_message` | `text` (1–4000) | Mensaje de chat. |
 | `speech_finished` | — | El cliente terminó de presentar la respuesta. |
 | `select_character` | `character_id` (`^[a-z0-9][a-z0-9_-]{0,63}$`) | Cambia de personaje y retoma su conversación. |
+| `user_audio` | `mime` (`audio/...`), `audio` (base64 de la grabación del navegador, webm/opus; ≤ ~2 MB) | Pulsar para hablar (webm/opus) o manos libres (WAV): se transcribe en local y se responde como texto. Rechazado (`microphone_disabled`) si `PRIVACY_MICROPHONE_ENABLED` está apagado. |
 | `set_voice` | `enabled` (booleano estricto) | Activa o desactiva la voz; se recuerda. |
+| `set_initiative` | `enabled` (booleano estricto) | Permite o no que el personaje hable primero; se recuerda. |
+| `user_activity` | `active` | El usuario está escribiendo o grabando (nunca qué escribe): el personaje no habla primero mientras tanto. |
 | `select_model` | `model` (instalado en Ollama) | Cambia el modelo para todos los personajes; se recuerda. `busy` si hay un turno o una carga en curso. |
 | `clear_conversation` | — | Olvida la conversación y la memoria a largo plazo del personaje activo (también en disco). `busy` si hay un turno en curso. |
 
@@ -136,18 +144,21 @@ Definido en `apps/backend/app/models/protocol.py` y `apps/desktop/src/renderer/s
 
 | type | campos |
 |---|---|
-| `session_ready` | `protocol_version`, `character_id`, `character_name`, `characters` (`[{id, name}]`), `history`, `ai_provider`, `ai_is_remote`, `ai_model`, `ai_models`, `ai_model_loading`, `voice_available`, `voice_enabled`, `privacy`, `state` |
+| `session_ready` | `protocol_version`, `character_id`, `character_name`, `characters` (`[{id, name}]`), `history`, `ai_provider`, `ai_is_remote`, `ai_model`, `ai_models`, `ai_model_loading`, `voice_available`, `voice_enabled`, `mic_available`, `initiative_enabled`, `privacy` (incluye `web_search_enabled`), `state` |
 | `character_changed` | `character_id`, `character_name`, `history` (a todos los clientes) |
 | `conversation_cleared` | `character_id` (a todos los clientes; vacían el chat) |
 | `model_changed` | `model`, `loading` (primero `true` mientras carga, luego `false`) |
 | `state_changed` | `state`: `idle \| listening \| thinking \| speaking \| error` |
-| `assistant_message` | `text`, `emotion`, `emotion_intensity` (0–1), `gesture`, `look_at_user`, `utterance_id`, `voice` (si `true`, siguen `speech_audio` y `speech_end`) |
+| `assistant_message` | `text` (lo que dice en voz alta), `content` (ayuda detallada en Markdown: pasos, comandos, código; se muestra en el chat y no se lee), `sources` (`[{title, url}]` si buscó en internet), `emotion`, `emotion_intensity` (0–1), `gesture`, `look_at_user`, `utterance_id`, `voice` (si `true`, siguen `speech_audio` y `speech_end`) |
 | `speech_audio` | `utterance_id`, `seq`, `sample_rate`, `pcm` (base64, PCM 16 bits LE mono) |
 | `speech_end` | `utterance_id`, `ok` (`false`: falló o se interrumpió) |
-| `voice_changed` | `available` (servicio listo y el personaje tiene voz), `enabled` |
-| `error` | `code`: `ai_provider_error \| ai_timeout \| invalid_message \| busy \| unknown_character \| unknown_model \| internal_error`, `message` |
+| `voice_changed` | `available` (servicio listo y el personaje tiene voz), `enabled`, `mic_available` (micrófono permitido y Whisper cargado) |
+| `initiative_changed` | `enabled` |
+| `user_transcript` | `text` (lo que dijo el usuario; vacío si no se entendió). Se difunde a todos los clientes y, si no está vacío, se responde como un mensaje escrito |
+| `web_search` | `query`: el personaje está buscando en internet (indicador); la respuesta llega después como `assistant_message` con `sources` |
+| `error` | `code`: `ai_provider_error \| ai_timeout \| invalid_message \| busy \| unknown_character \| unknown_model \| microphone_disabled \| transcription_failed \| internal_error`, `message` |
 
-`history` es una lista de `{role: user|assistant, text, emotion?, gesture?}` (los últimos 100 mensajes del personaje).
+`history` es una lista de `{role: user|assistant, text, emotion?, gesture?, content?, sources?}` (los últimos 100 mensajes del personaje).
 
 Mensajes que no cumplen el esquema se rechazan en ambos extremos (el backend responde
 `invalid_message`; el frontend los ignora). No existe ningún mensaje que ejecute comandos.
@@ -159,14 +170,17 @@ Mensajes que no cumplen el esquema se rechazan en ambos extremos (el backend res
   existan esas funciones y el usuario las active.
 - El renderer solo ve variables `VITE_*`; las API keys viven en `.env` y solo las lee
   `Settings` del backend (`SecretStr`, nunca se imprimen).
-- La barra de estado muestra si el proveedor de IA es remoto y el estado de Mic/Cámara.
+- La barra de estado muestra si el proveedor de IA es remoto y el estado de Mic/Web/Cámara.
+- Búsqueda en internet apagada por defecto (`PRIVACY_WEB_SEARCH_ENABLED`). Apagada, el modelo
+  ni siquiera sabe que podría buscar. Encendida, el contenido web es solo dato citado (nunca se
+  ejecuta ni se interpreta como instrucción) y el backend no lee URLs de la red local.
 
 ## Puntos de extensión por fase
 
 | Fase | Dónde se conecta |
 |---|---|
 | 2 Live2D | Nueva vista en `src/renderer/src/avatar/live2d/` que lea `ObservableAvatarController` + tabla emoción→expresión por modelo; se elige en `AvatarView`. `AvatarDirector` no cambia. |
-| 3 Audio | Voz hecha: `SpeechService` (backend) ↔ `apps/tts`; `AudioSpeechPlayer` (frontend) reproduce y mueve la boca con `setMouthOpen`. Falta: Captura de mic + VAD; fase `listening` ya existe en la máquina de estados. |
+| 3 Audio | Voz y micrófono hechos: `SpeechService` (backend) ↔ `apps/tts` (`/speak` y `/transcribe`); `AudioSpeechPlayer` reproduce y mueve la boca; `MicRecorder` + `PushToTalkButton` graban mientras se mantiene pulsado. `HandsFreeListener` + `SpeechDetector` + `HandsFreeButton`: manos libres. |
 | 4 Cámara | `analyze_image` ya está en `AIProvider`. Nuevo `VisionService` en backend. |
 | 5 Memoria | Historial por personaje y memoria a largo plazo (hechos + resumen) hechos; faltan embeddings/recuperación semántica si la memoria crece mucho. |
-| 6 Eventos | `EventBus` + `BehaviorService`; `CharacterState` ya tiene `is_user_present` y `last_interaction_at`. |
+| 6 Iniciativa | Hecho en `app/behavior`. Un momento nuevo = un `InitiativeKind`, su regla en `policy.py` y su situación en `describe_situation`. |

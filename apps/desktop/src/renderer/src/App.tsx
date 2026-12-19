@@ -7,7 +7,9 @@ import { useCompanionSession } from './session/useCompanionSession'
 import {
   selectCanClearConversation,
   selectCanSend,
+  selectCanTalk,
   selectCanSwitchCharacter,
+  selectListenMode,
 } from './state/appState'
 
 export function App() {
@@ -19,8 +21,19 @@ export function App() {
     clearConversation,
     selectModel,
     setVoice,
+    setInitiative,
+    noteDraft,
     voiceVolume,
     setVoiceVolume,
+    startTalking,
+    stopTalking,
+    micDevice,
+    setMicDevice,
+    speakerDevice,
+    setSpeakerDevice,
+    setHandsFree,
+    canInterrupt,
+    setCanInterrupt,
   } = useCompanionSession()
   const { session } = state
   const characterName = session?.characterName ?? '…'
@@ -31,8 +44,15 @@ export function App() {
         state={state}
         onSelectModel={selectModel}
         onToggleVoice={setVoice}
+        onToggleInitiative={setInitiative}
         voiceVolume={voiceVolume}
         onVoiceVolume={setVoiceVolume}
+        micDevice={micDevice}
+        onMicDevice={setMicDevice}
+        speakerDevice={speakerDevice}
+        onSpeakerDevice={setSpeakerDevice}
+        canInterrupt={canInterrupt}
+        onCanInterrupt={setCanInterrupt}
       />
       <main className="app__body">
         <section className="avatar-stage">
@@ -62,6 +82,17 @@ export function App() {
           canSend={selectCanSend(state)}
           error={state.lastError}
           onSend={sendUserMessage}
+          notice={state.notice}
+          searching={state.searching}
+          mic={state.mic}
+          micAvailable={Boolean(session?.micAvailable)}
+          canTalk={selectCanTalk(state)}
+          onTalkStart={startTalking}
+          onTalkStop={stopTalking}
+          handsFree={state.handsFree}
+          listenMode={selectListenMode(state, canInterrupt)}
+          onHandsFree={setHandsFree}
+          onDraft={noteDraft}
         />
       </main>
     </div>

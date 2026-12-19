@@ -3,12 +3,23 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { AvatarDirector } from '../avatar/AvatarDirector'
 import { ObservableAvatarController } from '../avatar/ObservableAvatarController'
 import { appConfig } from '../config/appConfig'
-import type { AssistantMessageEvent, ServerEvent } from '../protocol/types'
+import type { AssistantMessageEvent, ErrorEvent, ServerEvent } from '../protocol/types'
 import { AudioSpeechPlayer } from '../speech/AudioSpeechPlayer'
+import {
+  loadCanInterrupt,
+  loadMicDevice,
+  loadSpeakerDevice,
+  saveCanInterrupt,
+  saveMicDevice,
+  saveSpeakerDevice,
+} from '../speech/audioDevices'
+import { type HandsFreeEvents, HandsFreeListener } from '../speech/HandsFreeListener'
+import { MicRecorder, SILENT_LEVEL, toBase64 } from '../speech/MicRecorder'
 import { clampVolume, loadVoiceVolume, saveVoiceVolume } from '../speech/voiceVolume'
 import { TextOnlySpeechOutput } from '../speech/SpeechOutput'
-import { type AppState, appReducer, initialAppState } from '../state/appState'
+import { type AppState, appReducer, initialAppState, selectListenMode } from '../state/appState'
 import { BackendClient } from '../websocket/BackendClient'
+import { UserActivitySignal } from './UserActivitySignal'
 
 interface CompanionSession {
   state: AppState
@@ -18,9 +29,26 @@ interface CompanionSession {
   clearConversation: () => boolean
   selectModel: (model: string) => boolean
   setVoice: (enabled: boolean) => boolean
+  /** Lets the character speak first (remembered by the backend). */
+  setInitiative: (enabled: boolean) => boolean
+  /** The draft changed: the character must not speak first while the user writes. */
+  noteDraft: (empty: boolean) => void
   /** 0 .. 1.5, remembered on this device. */
   voiceVolume: number
   setVoiceVolume: (volume: number) => void
+  /** Push-to-talk: start while the button is held, stop (and send) when released. */
+  startTalking: () => void
+  stopTalking: () => void
+  /** Hands-free: opens the microphone until turned off. Never on by itself. */
+  setHandsFree: (on: boolean) => void
+  /** Talking in hands-free cuts the character off, remembered on this device. */
+  canInterrupt: boolean
+  setCanInterrupt: (on: boolean) => void
+  /** Chosen microphone / output ('' = system default), remembered on this device. */
+  micDevice: string
+  setMicDevice: (deviceId: string) => void
+  speakerDevice: string
+  setSpeakerDevice: (deviceId: string) => void
 }
 
 /**
@@ -33,14 +61,20 @@ export function useCompanionSession(): CompanionSession {
   const [client] = useState(
     () => new BackendClient(appConfig.backendWsUrl, appConfig.reconnect),
   )
+  const [activity] = useState(
+    () => new UserActivitySignal((active) => client.send({ type: 'user_activity', active })),
+  )
   const speechAbort = useRef<AbortController | null>(null)
   const [voiceVolume, setVolumeState] = useState(loadVoiceVolume)
   // Real lip sync: the mouth follows the loudness of the character's voice.
   const [voice] = useState(() => {
     const player = new AudioSpeechPlayer((level) => avatar.setMouthOpen(level))
     player.setVolume(loadVoiceVolume())
+    player.setOutputDevice(loadSpeakerDevice())
     return player
   })
+  const [micDevice, setMicDeviceState] = useState(loadMicDevice)
+  const [speakerDevice, setSpeakerDeviceState] = useState(loadSpeakerDevice)
 
   useEffect(() => {
     const director = new AvatarDirector(avatar)
@@ -60,7 +94,10 @@ export function useCompanionSession(): CompanionSession {
         ? voice.play(message.utterance_id, abort.signal)
         : speech.speak(message.text, abort.signal)
       done
-        .then(() => client.send({ type: 'speech_finished' }))
+        .then(() => {
+          if (speechAbort.current === abort) speechAbort.current = null
+          client.send({ type: 'speech_finished' })
+        })
         .catch(() => undefined) // Aborted: a newer turn or a disconnect took over.
     }
 
@@ -84,6 +121,7 @@ export function useCompanionSession(): CompanionSession {
     const offEvent = client.onEvent(handleEvent)
     const offStatus = client.onStatus((status) => {
       dispatch({ type: 'connection_changed', status })
+      if (status === 'connected') activity.resend()
       if (status === 'disconnected') {
         stopSpeech()
         director.onPhaseChanged('idle')
@@ -96,9 +134,124 @@ export function useCompanionSession(): CompanionSession {
       offStatus()
       stopSpeech()
       voice.dispose()
+      activity.dispose()
       client.disconnect()
     }
-  }, [avatar, client, voice])
+  }, [activity, avatar, client, voice])
+
+  useEffect(() => activity.setRecording(state.mic !== 'idle'), [activity, state.mic])
+
+  /** The user starts talking: silence the character and tell the backend it is done, or it
+   * would keep "speaking" if the recording turns out to be empty. */
+  const interruptSpeech = useCallback(() => {
+    if (!speechAbort.current) return
+    speechAbort.current.abort()
+    speechAbort.current = null
+    client.send({ type: 'speech_finished' })
+  }, [client])
+
+  // Push-to-talk.
+  const [recorder] = useState(() => new MicRecorder())
+
+  const stopTalking = useCallback(() => {
+    if (!recorder.recording) return
+    recorder
+      .stop()
+      .then((recording) => {
+        if (!recording) {
+          dispatch({ type: 'mic_changed', mic: 'idle' }) // a tap, not speech
+          return
+        }
+        if (recording.level < SILENT_LEVEL) {
+          // Nothing reached the microphone: likely the wrong or a muted device.
+          dispatch({ type: 'mic_changed', mic: 'idle' })
+          dispatch({
+            type: 'notice_shown',
+            text: 'No se oyó nada. Revisa qué micrófono está elegido en 🎧 Audio (arriba) y prueba su nivel.',
+          })
+          return
+        }
+        const sent = client.send({
+          type: 'user_audio',
+          mime: recording.mime,
+          audio: recording.base64,
+        })
+        dispatch({ type: 'mic_changed', mic: sent ? 'transcribing' : 'idle' })
+      })
+      .catch(() => dispatch({ type: 'mic_changed', mic: 'idle' }))
+  }, [client, recorder])
+
+  const startTalking = useCallback(() => {
+    if (recorder.recording) return
+    interruptSpeech() // talking over the character silences it right away
+    dispatch({ type: 'mic_changed', mic: 'recording' })
+    recorder.start(stopTalking, micDevice).catch((error: unknown) => {
+      recorder.cancel()
+      dispatch({ type: 'mic_changed', mic: 'idle' })
+      dispatch({ type: 'server_event', event: microphoneError(error) })
+    })
+  }, [interruptSpeech, recorder, stopTalking, micDevice])
+
+  // Hands-free.
+  const [canInterrupt, setCanInterruptState] = useState(loadCanInterrupt)
+  const [listener] = useState(() => new HandsFreeListener())
+  const listenMode = selectListenMode(state, canInterrupt)
+  const micAvailable = Boolean(state.session?.micAvailable)
+
+  useEffect(() => listener.setMode(listenMode), [listener, listenMode])
+
+  useEffect(() => {
+    if (!state.handsFree) return
+    if (!micAvailable) {
+      dispatch({ type: 'hands_free_changed', on: false })
+      return
+    }
+    const events: HandsFreeEvents = {
+      onReady: () => dispatch({ type: 'mic_changed', mic: 'idle' }),
+      onSpeechStart: () => {
+        interruptSpeech()
+        dispatch({ type: 'mic_changed', mic: 'recording' })
+      },
+      onSpeech: (wav) => {
+        const sent = client.send({ type: 'user_audio', mime: 'audio/wav', audio: toBase64(wav) })
+        dispatch({ type: 'mic_changed', mic: sent ? 'transcribing' : 'idle' })
+      },
+      onDiscard: () => dispatch({ type: 'mic_changed', mic: 'idle' }),
+      onLost: () => {
+        dispatch({ type: 'hands_free_changed', on: false })
+        dispatch({ type: 'notice_shown', text: 'Se perdió el micrófono: manos libres apagado.' })
+      },
+    }
+    dispatch({ type: 'mic_changed', mic: 'opening' })
+    listener.start(micDevice, events).catch((error: unknown) => {
+      dispatch({ type: 'hands_free_changed', on: false })
+      dispatch({ type: 'server_event', event: microphoneError(error) })
+    })
+    return () => listener.stop()
+  }, [client, interruptSpeech, listener, micAvailable, micDevice, state.handsFree])
+
+  const setHandsFree = useCallback((on: boolean) => dispatch({ type: 'hands_free_changed', on }), [])
+
+  const setCanInterrupt = useCallback((on: boolean) => {
+    saveCanInterrupt(on)
+    setCanInterruptState(on)
+  }, [])
+
+  const setMicDevice = useCallback((deviceId: string) => {
+    saveMicDevice(deviceId)
+    setMicDeviceState(deviceId)
+  }, [])
+
+  const setSpeakerDevice = useCallback(
+    (deviceId: string) => {
+      saveSpeakerDevice(deviceId)
+      voice.setOutputDevice(deviceId)
+      setSpeakerDeviceState(deviceId)
+    },
+    [voice],
+  )
+
+  useEffect(() => () => recorder.cancel(), [recorder])
 
   const sendUserMessage = useCallback(
     (text: string) => {
@@ -106,10 +259,13 @@ export function useCompanionSession(): CompanionSession {
       if (!trimmed) return false
       speechAbort.current?.abort() // The user interrupting cancels the current speech.
       const sent = client.send({ type: 'user_message', text: trimmed })
-      if (sent) dispatch({ type: 'user_message_sent', text: trimmed })
+      if (sent) {
+        dispatch({ type: 'user_message_sent', text: trimmed })
+        activity.stoppedTyping()
+      }
       return sent
     },
-    [client],
+    [activity, client],
   )
 
   const selectCharacter = useCallback(
@@ -132,6 +288,16 @@ export function useCompanionSession(): CompanionSession {
     [client],
   )
 
+  const setInitiative = useCallback(
+    (enabled: boolean) => client.send({ type: 'set_initiative', enabled }),
+    [client],
+  )
+
+  const noteDraft = useCallback(
+    (empty: boolean) => (empty ? activity.stoppedTyping() : activity.typed()),
+    [activity],
+  )
+
   const setVoiceVolume = useCallback(
     (volume: number) => {
       const clamped = clampVolume(volume)
@@ -150,7 +316,29 @@ export function useCompanionSession(): CompanionSession {
     clearConversation,
     selectModel,
     setVoice,
+    setInitiative,
+    noteDraft,
     voiceVolume,
     setVoiceVolume,
+    startTalking,
+    stopTalking,
+    micDevice,
+    setMicDevice,
+    speakerDevice,
+    setSpeakerDevice,
+    setHandsFree,
+    canInterrupt,
+    setCanInterrupt,
+  }
+}
+
+function microphoneError(error: unknown): ErrorEvent {
+  const denied = error instanceof DOMException && error.name === 'NotAllowedError'
+  return {
+    type: 'error',
+    code: 'microphone_disabled',
+    message: denied
+      ? 'Permiso de micrófono denegado: actívalo en el candado de la barra de direcciones.'
+      : 'No se pudo abrir el micrófono.',
   }
 }

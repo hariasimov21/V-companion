@@ -4,7 +4,7 @@ TTS := apps/tts
 PY := $(BACKEND)/.venv/bin
 AVATAR_PY := tools/avatar/.venv/bin
 
-.PHONY: dev web search search-stop setupsetup-backend setup-desktop setup-tts setup-avatar-tool avatar voice tts backend backend-dev desktop test lint build check
+.PHONY: dev web search search-stop setupsetup-backend setup-desktop setup-tts setup-avatar-tool setup-background-tool avatar background voice tts backend backend-dev desktop test lint build check
 
 setup: setup-backend setup-desktop
 
@@ -23,6 +23,21 @@ setup-tts:
 # Optional: only needed to (re)generate sprite avatar assets.
 setup-avatar-tool:
 	python3.12 -m venv tools/avatar/.venv && $(AVATAR_PY)/pip install -r tools/avatar/requirements.txt
+
+# Optional: only needed to (re)generate background images (~3 GB env + 6.5 GB model).
+setup-background-tool:
+	python3.12 -m venv tools/background/.venv
+	tools/background/.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cu128
+	tools/background/.venv/bin/pip install -r tools/background/requirements.txt
+
+# Background per character from characters/<id>/background.yaml (close the app first: it needs
+# the GPU). 4 candidates: make background CHARACTER=akari · keep one: ... PICK=2
+# Re-export picked images (e.g. after changing focus/ambience): make background EXPORT=1
+BG_PY := tools/background/.venv/bin/python
+COUNT ?= 4
+background:
+	$(BG_PY) tools/background/generate_backgrounds.py $(if $(filter-out *,$(CHARACTER)),$(CHARACTER)) \
+		$(if $(PICK),--pick $(PICK)) $(if $(EXPORT),--export) --count $(COUNT)
 
 # Regenerates sprite assets from characters/*/avatar.yaml (first run downloads a model).
 # One character only: make avatar CHARACTER=mimi

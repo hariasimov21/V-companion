@@ -18,12 +18,13 @@ log = get_logger("state")
 
 P = AssistantPhase
 ALLOWED_TRANSITIONS: dict[AssistantPhase, frozenset[AssistantPhase]] = {
-    P.IDLE: frozenset({P.LISTENING, P.THINKING}),
+    # Straight to speaking: a reaction to a touch needs no thinking.
+    P.IDLE: frozenset({P.LISTENING, P.THINKING, P.SPEAKING}),
     P.LISTENING: frozenset({P.IDLE, P.THINKING}),
     P.THINKING: frozenset({P.SPEAKING, P.ERROR, P.IDLE}),
     # Speaking -> thinking/listening allows the user to interrupt (barge-in).
     P.SPEAKING: frozenset({P.IDLE, P.THINKING, P.LISTENING}),
-    P.ERROR: frozenset({P.IDLE, P.THINKING}),
+    P.ERROR: frozenset({P.IDLE, P.THINKING, P.SPEAKING}),
 }
 
 PhaseListener = Callable[[AssistantPhase], Awaitable[None]]

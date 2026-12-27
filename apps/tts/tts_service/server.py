@@ -53,6 +53,17 @@ MODEL = os.environ.get("TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-Base")
 QUANT = os.environ.get("TTS_QUANT", "Q8_0")
 SAMPLE_RATE = 24000
 _END = object()
+# The model sometimes misses the end of a sentence and keeps going with babble and noise; its
+# own limit (2048 codec frames, ~164 s) then blocks every later line. Normal speech here is
+# 10-15 characters a second: allow well over twice the time the text needs.
+CODEC_FRAMES_PER_SECOND = 12.5
+SECONDS_BASE = 3.0
+SECONDS_PER_CHAR = 1 / 6
+
+
+def max_speech_seconds(text: str) -> float:
+    return SECONDS_BASE + len(text) * SECONDS_PER_CHAR
+
 
 STT_MODEL = os.environ.get("STT_MODEL", "large-v3-turbo")
 STT_DEVICE = os.environ.get("STT_DEVICE", "cuda")  # "cpu" frees ~0.5 GB of VRAM, ~2x slower
@@ -124,14 +135,21 @@ class Engine:
         def produce() -> None:
             try:
                 ref = self._voice_ref(self._model, voice)
+                limit = max_speech_seconds(text)
+                samples = 0
                 for audio, _sr in self._model.stream(
                     text=text,
                     lang=language.lower(),
                     ref_spk_emb=ref.ref_spk_emb,
                     ref_codes=ref.ref_codes,
                     ref_text=voice.ref_text,
+                    max_new_tokens=int(limit * CODEC_FRAMES_PER_SECOND) + 1,
                 ):
                     if cancelled.is_set():
+                        break
+                    samples += len(audio)
+                    if samples > limit * SAMPLE_RATE:
+                        log.warning("Runaway speech cut at %.0f s: %r", limit, text[:80])
                         break
                     chunks.put(_to_pcm16(audio))
             except Exception:

@@ -60,6 +60,7 @@ def test_select_character_switches_and_broadcasts(client: TestClient) -> None:
             "character_id": "other",
             "character_name": "Other",
             "history": [],
+            "touch_zones": [],
         }
     with client.websocket_connect("/ws") as ws:
         assert receive(ws)["character_id"] == "other"  # new connections see the switch

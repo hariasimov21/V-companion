@@ -129,3 +129,36 @@ def test_transcribe_errors() -> None:
     assert post(FakeListener(), b"x" * 2_000_001) == 413  # stuck button
     assert post(FakeListener(fail=True), b"x") == 400  # not decodable audio
     assert post(FakeListener(), b"x", language="../") == 422
+
+
+class BabblingModel:
+    """Never reaches the end of the sentence, like the real model on a bad draw."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, object] = {}
+
+    def stream(self, **kwargs: object):  # type: ignore[no-untyped-def]
+        self.kwargs = kwargs
+        while True:
+            yield np.zeros(server.SAMPLE_RATE // 2, dtype=np.float32), server.SAMPLE_RATE
+
+
+class Ref:
+    ref_spk_emb = None
+    ref_codes = None
+
+
+@pytest.mark.anyio
+async def test_runaway_speech_is_cut_to_what_the_text_needs() -> None:
+    engine = server.Engine()
+    model = BabblingModel()
+    engine._model = model
+    engine._voice_refs["akari"] = Ref()
+    voice = server.Voice("akari", Path("unused.wav"), "Hola.")
+    text = "¿Sí, señor? ¿Me llamaba?"
+
+    audio = b"".join([chunk async for chunk in engine.stream(voice, text, "Spanish")])
+
+    seconds = len(audio) / 2 / server.SAMPLE_RATE
+    assert seconds <= server.max_speech_seconds(text) <= 8
+    assert model.kwargs["max_new_tokens"] == int(server.max_speech_seconds(text) * 12.5) + 1

@@ -235,6 +235,33 @@ Seguridad: el texto de las páginas se trata como datos, nunca como instruccione
 lo que traen se ejecuta. El backend solo lee páginas públicas: nunca direcciones de tu PC ni
 de tu red local (ni siquiera tras una redirección). Para pararlo: `make search-stop`.
 
+## Tocar al personaje
+
+Como en los juegos gacha: un **toque corto** o **mantener pulsado / acariciar** una zona del
+avatar hace reaccionar al personaje al instante, con su cara, un gesto, un bocadillo y su voz.
+No pasa por el modelo de IA ni se guarda en la conversación.
+
+Se define en `characters/<id>/touch.yaml` (opcional; sin él, el personaje no reacciona):
+
+```yaml
+zones:
+  - id: head
+    areas: [{ x: 0.32, y: 0.11, width: 0.22, height: 0.07 }] # fracciones de la imagen
+    calms: true # acariciar aquí la contenta si está enfadada
+    tap: [{ text: "¿Sí?", emotion: curious, gesture: nod }]
+    stroke: [{ text: "Qué agradable...", emotion: happy }]
+  - id: skirt
+    areas: [{ x: 0.14, y: 0.43, width: 0.6, height: 0.13 }]
+    boundary: true # límite: frases en orden y, tras la última, enfado de ~1 minuto
+    tap:
+      - { text: "¡Oye! Eso no se toca.", emotion: surprised }
+      - { text: "¡Ya basta!", emotion: annoyed, gesture: shake_head }
+upset: [{ text: "Estoy enfadada.", emotion: annoyed }]
+forgive: [{ text: "Está bien, te perdono.", emotion: happy }]
+```
+
+Necesita avatar de sprites. Mientras el personaje piensa o habla, los toques se ignoran.
+
 ## Iniciativa propia (opcional)
 
 Con el botón **💬 Iniciativa** de la barra superior (apagado al principio; se recuerda), el
@@ -411,6 +438,35 @@ empaquetan con la app.
 
 > Las imágenes fuente y los assets generados están en `.gitignore`: son arte personal y
 > pueden incluir propiedad intelectual de terceros. No se suben al repositorio público.
+
+## Fondos
+
+Cada personaje puede tener un fondo que cubre toda la ventana, sin deformarse, a cualquier
+tamaño. Encima se dibuja una luz según la hora real (amanecer, día, atardecer, noche) y, con
+**✨ Efectos** encendido, partículas ligeras y un leve movimiento al mover el ratón. Sin fondo,
+la app se ve con el tema liso de siempre.
+
+`characters/<id>/background.yaml` describe el lugar:
+
+```yaml
+prompt: >-          # etiquetas en inglés (estilo Animagine); sin personas
+  indoors, gothic library, candles, full moon, night, detailed background
+focus: { x: 0.35, y: 0.5 }  # punto de la imagen (0..1) que se mantiene a la vista
+ambience: magic     # none | motes | magic | rain | glow
+```
+
+Las imágenes se generan en local con Animagine XL 4.0 (SDXL, ~7 GB de VRAM: **cierra la app
+antes**, para que Ollama y la voz liberen la GPU). Unos 16 s por imagen en una RTX 5080.
+
+```bash
+make setup-background-tool              # una vez (~3 GB de entorno; el modelo baja al usarlo, 6,5 GB)
+make background CHARACTER=<id>          # 4 candidatas en characters/<id>/background-candidates/
+make background CHARACTER=<id> PICK=2   # usa la 2 (copia a characters/<id>/background.png)
+make background EXPORT=1                # reexporta tras cambiar focus o ambience
+```
+
+Los resultados van a `apps/desktop/src/renderer/src/scene/assets/<id>/` (WebP de ~150 KB +
+`scene.json`). Como los sprites, están en `.gitignore`.
 
 ## Tests, linters y build
 

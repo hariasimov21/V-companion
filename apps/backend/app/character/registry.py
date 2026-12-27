@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.character.config import load_character_config
 from app.character.service import CharacterService
+from app.character.touch import TouchConfig, load_touch_config
 from app.core.errors import AppError, ConfigError, ErrorCode
 
 CHARACTER_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -19,6 +20,8 @@ class UnknownCharacterError(AppError):
 class Character:
     id: str
     service: CharacterService
+    # None = this character does not react to being touched.
+    touch: TouchConfig | None = None
 
     @property
     def name(self) -> str:
@@ -41,7 +44,11 @@ class CharacterRegistry:
     def load(cls, directory: Path, default_id: str) -> "CharacterRegistry":
         """Loads every characters/<id>/character.yaml. A broken file fails startup loudly."""
         characters = [
-            Character(path.parent.name, CharacterService(load_character_config(path)))
+            Character(
+                path.parent.name,
+                CharacterService(load_character_config(path)),
+                load_touch_config(path.parent),
+            )
             for path in sorted(directory.glob("*/character.yaml"))
             if re.match(CHARACTER_ID_PATTERN, path.parent.name)
         ]

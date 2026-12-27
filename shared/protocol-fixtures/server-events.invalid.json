@@ -54,6 +54,8 @@
     "state": "idle"
   },
   { "type": "initiative_changed" },
+  { "type": "touch_reaction", "text": "¡Oiga!", "emotion": "furious", "emotion_intensity": 0.8,
+    "gesture": "none", "utterance_id": 8, "voice": true },
   { "type": "web_search" },
   { "type": "web_search", "query": 42 },
   {

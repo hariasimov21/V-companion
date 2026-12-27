@@ -259,6 +259,18 @@ async def test_greets_after_a_long_absence(character_file: Path, daytime: None) 
     assert "about 9 hours ago" in setup.provider.contexts[0].messages[-1].content
 
 
+@pytest.mark.anyio
+async def test_no_greeting_if_the_user_spoke_first(character_file: Path, daytime: None) -> None:
+    setup = Setup(character_file, SpyProvider())
+    await setup.quiet_chat(timedelta(hours=9))
+    setup.now += timedelta(seconds=2)
+    # The user says hello while the page settles (stamped to the second, as in SQLite).
+    setup.store._last_user["testy"] = setup.now.replace(microsecond=0)
+    setup.now += timedelta(seconds=30)  # their turn is over
+    assert await setup.service.tick() is None
+    assert setup.said() == []
+
+
 def test_sqlite_knows_when_the_user_last_wrote(tmp_path: Path) -> None:
     store = SqliteConversationStore(tmp_path / "m.sqlite3")
     assert store.last_user_message_at(None) is None

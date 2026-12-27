@@ -19,6 +19,7 @@ from app.models.protocol import (
     SetInitiative,
     SetVoice,
     SpeechFinished,
+    Touch,
     UserActivity,
     UserAudio,
     UserMessage,
@@ -87,6 +88,8 @@ async def _dispatch(container: AppContainer, websocket: WebSocket, event: Client
                 await container.initiative.set_enabled(enabled)
             case UserActivity(active=active):
                 container.initiative.set_user_active(websocket, active)
+            case Touch(zone=zone, kind=kind):
+                await container.conversation.handle_touch(zone, kind)
             case UserAudio(audio=audio):
                 try:
                     recording = base64.b64decode(audio, validate=True)
@@ -124,6 +127,7 @@ async def _session_ready(container: AppContainer) -> SessionReady:
         character_name=character.name,
         characters=[CharacterSummary(id=c.id, name=c.name) for c in container.characters.all()],
         history=container.conversation.history(),
+        touch_zones=conversation.touch_zones(),
         ai_provider=container.provider.name,
         ai_is_remote=container.provider.is_remote,
         ai_model=conversation.model,

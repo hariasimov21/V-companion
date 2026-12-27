@@ -6,6 +6,7 @@ import type {
   HistoryEntry,
   PrivacySettings,
   ServerEvent,
+  TouchZone,
   WebSource,
 } from '../protocol/types'
 import type { ListenMode } from '../speech/HandsFreeListener'
@@ -48,6 +49,13 @@ export type ChatEntry =
       sources: WebSource[]
     }
 
+/** What the character is saying because it was touched. */
+export interface TouchBubble {
+  id: number
+  text: string
+  emotion: Emotion
+}
+
 type Role = ChatEntry['role']
 type NewChatEntry = { [R in Role]: Omit<Extract<ChatEntry, { role: R }>, 'id'> }[Role]
 
@@ -66,6 +74,8 @@ export interface AppState {
   handsFree: boolean
   /** Query the character is looking up on the internet right now. */
   searching: string | null
+  touchZones: TouchZone[]
+  touchBubble: TouchBubble | null
   nextId: number
 }
 
@@ -88,6 +98,8 @@ export const initialAppState: AppState = {
   mic: 'idle',
   handsFree: false,
   searching: null,
+  touchZones: [],
+  touchBubble: null,
   nextId: 1,
 }
 
@@ -128,6 +140,8 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
         {
           ...state,
           phase: event.state,
+          touchZones: event.touch_zones ?? [],
+          touchBubble: null,
           session: {
             characterId: event.character_id,
             characterName: event.character_name,
@@ -158,6 +172,8 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
           },
           emotion: 'neutral',
           lastError: null,
+          touchZones: event.touch_zones ?? [],
+          touchBubble: null,
         },
         event.history,
       )
@@ -206,7 +222,16 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
     case 'speech_end':
       return state // audio goes straight to the player, not through UI state
     case 'state_changed':
-      return { ...state, phase: event.state }
+      return {
+        ...state,
+        phase: event.state,
+        touchBubble: event.state === 'speaking' ? state.touchBubble : null,
+      }
+    case 'touch_reaction':
+      return {
+        ...state,
+        touchBubble: { id: event.utterance_id, text: event.text, emotion: event.emotion },
+      }
     case 'assistant_message':
       return appendMessage(
         { ...state, emotion: event.emotion, searching: null },
@@ -269,6 +294,11 @@ function isReady(state: AppState): boolean {
 
 export function selectCanSend(state: AppState): boolean {
   return isReady(state)
+}
+
+/** The character only reacts to touch while it is not doing anything else. */
+export function selectCanTouch(state: AppState): boolean {
+  return isReady(state) && state.phase !== 'speaking' && (state.mic === 'idle' || state.mic === 'opening')
 }
 
 /** Push-to-talk can start: same rules as typing, plus the microphone being available. */

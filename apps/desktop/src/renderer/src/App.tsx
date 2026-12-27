@@ -1,13 +1,19 @@
+import { useState } from 'react'
+
 import { AvatarView } from './avatar/AvatarView'
+import { TouchLayer } from './avatar/touch/TouchLayer'
 import { CharacterPicker } from './components/CharacterPicker'
 import { ChatPanel } from './components/ChatPanel'
 import { ForgetConversationButton } from './components/ForgetConversationButton'
 import { StatusBar } from './components/StatusBar'
+import { loadSceneEffects, saveSceneEffects } from './scene/light'
+import { hasScene, SceneBackground } from './scene/SceneBackground'
 import { useCompanionSession } from './session/useCompanionSession'
 import {
   selectCanClearConversation,
   selectCanSend,
   selectCanTalk,
+  selectCanTouch,
   selectCanSwitchCharacter,
   selectListenMode,
 } from './state/appState'
@@ -34,12 +40,21 @@ export function App() {
     setHandsFree,
     canInterrupt,
     setCanInterrupt,
+    touch,
   } = useCompanionSession()
   const { session } = state
   const characterName = session?.characterName ?? '…'
+  const characterId = session?.characterId ?? null
+  const [sceneEffects, setSceneEffects] = useState(loadSceneEffects)
+  const withScene = hasScene(characterId)
+  const toggleSceneEffects = (on: boolean) => {
+    setSceneEffects(on)
+    saveSceneEffects(on)
+  }
 
   return (
-    <div className="app">
+    <div className={`app ${withScene ? 'app--scene' : ''}`}>
+      <SceneBackground characterId={characterId} effects={sceneEffects} />
       <StatusBar
         state={state}
         onSelectModel={selectModel}
@@ -53,10 +68,21 @@ export function App() {
         onSpeakerDevice={setSpeakerDevice}
         canInterrupt={canInterrupt}
         onCanInterrupt={setCanInterrupt}
+        sceneEffects={withScene ? sceneEffects : undefined}
+        onSceneEffects={toggleSceneEffects}
       />
       <main className="app__body">
         <section className="avatar-stage">
-          <AvatarView controller={avatar} characterId={session?.characterId ?? null} />
+          <AvatarView controller={avatar} characterId={characterId}>
+            {state.touchZones.length > 0 && (
+              <TouchLayer
+                zones={state.touchZones}
+                enabled={selectCanTouch(state)}
+                bubble={state.touchBubble}
+                onTouch={touch}
+              />
+            )}
+          </AvatarView>
           {session ? (
             <>
               <CharacterPicker

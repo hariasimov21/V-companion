@@ -292,7 +292,7 @@ async def test_the_decider_can_ask_for_a_web_search(character_file: Path) -> Non
     assert isinstance(publisher.events[0], WebSearchStarted)
     assert publisher.events[0].query == "codecs en arch"
     decision, answer = provider.contexts
-    assert _schema_fields(decision) == {"search"}
+    assert _schema_fields(decision) == {"asks_for_information", "search"}
     # Same system prompt as the answer, so the model's cached persona is reused.
     assert decision.system_prompt == answer.system_prompt
     assert "search" not in _schema_fields(answer)

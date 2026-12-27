@@ -38,6 +38,9 @@ interface StatusBarProps {
   onSpeakerDevice?: (deviceId: string) => void
   canInterrupt?: boolean
   onCanInterrupt?: (on: boolean) => void
+  /** Undefined: the character has no background, nothing to toggle. */
+  sceneEffects?: boolean | undefined
+  onSceneEffects?: (on: boolean) => void
 }
 
 export function StatusBar({
@@ -53,6 +56,8 @@ export function StatusBar({
   onSpeakerDevice = () => undefined,
   canInterrupt = false,
   onCanInterrupt = () => undefined,
+  sceneEffects,
+  onSceneEffects = () => undefined,
 }: StatusBarProps) {
   const status = selectDisplayStatus(state)
   const { session } = state
@@ -117,6 +122,21 @@ export function StatusBar({
             canInterrupt={canInterrupt}
             onCanInterrupt={onCanInterrupt}
           />
+        )}
+        {sceneEffects !== undefined && (
+          <button
+            type="button"
+            className={`initiative-toggle ${sceneEffects ? 'initiative-toggle--on' : ''}`}
+            aria-pressed={sceneEffects}
+            title={
+              sceneEffects
+                ? 'Partículas y movimiento del fondo. Pulsa para apagarlos (máximo rendimiento).'
+                : 'Fondo fijo, sin efectos. Pulsa para activar partículas y movimiento.'
+            }
+            onClick={() => onSceneEffects(!sceneEffects)}
+          >
+            ✨ Efectos {sceneEffects ? 'ON' : 'OFF'}
+          </button>
         )}
         <Indicator
           label="Mic"

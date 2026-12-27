@@ -9,5 +9,6 @@
   { "type": "user_audio", "mime": "audio/webm;codecs=opus", "audio": "GkXfo59ChoEBQveBAULygQRC" },
   { "type": "user_audio", "mime": "audio/ogg", "audio": "T2dnUwACAAAA" },
   { "type": "set_initiative", "enabled": true },
+  { "type": "touch", "zone": "head", "kind": "stroke" },
   { "type": "user_activity", "active": false }
 ]

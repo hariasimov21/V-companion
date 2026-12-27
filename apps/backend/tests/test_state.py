@@ -23,7 +23,7 @@ async def test_happy_path_transitions_notify_listeners() -> None:
 async def test_invalid_transition_is_rejected() -> None:
     store = CharacterStateStore()
     with pytest.raises(InvalidStateTransition):
-        await store.transition_to(P.SPEAKING)
+        await store.transition_to(P.ERROR)
     assert store.phase is P.IDLE
 
 

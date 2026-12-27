@@ -12,6 +12,7 @@ from app.ai.base import AIProvider, ChatContext, ChatMessage
 from app.ai.response_parser import parse_assistant_reply
 from app.character.registry import Character
 from app.character.state import CharacterStateStore
+from app.character.touch import TouchKind, TouchMood
 from app.core.errors import (
     AIProviderError,
     AITimeoutError,
@@ -31,6 +32,8 @@ from app.models.protocol import (
     HistoryEntry,
     ModelChanged,
     ServerEvent,
+    TouchReaction,
+    TouchZone,
     UserTranscript,
     WebSearchStarted,
 )
@@ -109,6 +112,7 @@ class ConversationService:
         # cancels it.
         self._initiative: asyncio.Task[AssistantReply] | None = None
         self._transcribing = False
+        self._touch_moods: dict[str, TouchMood] = {}
 
     async def handle_user_message(self, text: str) -> AssistantReply:
         if self._model_loading:
@@ -150,6 +154,45 @@ class ConversationService:
             await self.finish_speaking()  # it was cut off to listen: do not stay "speaking"
             return None
         return await self.handle_user_message(text)
+
+    async def handle_touch(self, zone: str, kind: TouchKind) -> None:
+        """Reacts at once with one of the character's written lines. Silently ignored while
+        it is busy: touches are play, not requests that deserve a "busy" error."""
+        character = self._character
+        if (
+            character.touch is None
+            or self._model_loading
+            or self._transcribing
+            or self._turn_lock.locked()
+            or self._state.phase not in (AssistantPhase.IDLE, AssistantPhase.ERROR)
+        ):
+            return
+        mood = self._touch_moods.setdefault(character.id, TouchMood(character.touch))
+        reaction = mood.react(zone, kind)
+        if reaction is None:
+            return
+        self.cancel_initiative()
+        async with self._turn_lock:
+            await self._state.transition_to(AssistantPhase.SPEAKING)
+            speech = self._speech
+            voice = speech is not None and speech.will_speak(character)
+            utterance_id = speech.next_utterance_id() if speech is not None else 0
+            await self._publisher.publish(
+                TouchReaction(
+                    text=reaction.text,
+                    emotion=reaction.emotion,
+                    emotion_intensity=reaction.intensity,
+                    gesture=reaction.gesture,
+                    utterance_id=utterance_id,
+                    voice=voice,
+                )
+            )
+            if voice and speech is not None:
+                speech.start(character, reaction.text, utterance_id)
+
+    def touch_zones(self) -> list[TouchZone]:
+        touch = self._character.touch
+        return [TouchZone(id=z.id, areas=z.areas) for z in touch.zones] if touch else []
 
     def can_take_initiative(self) -> bool:
         return (
@@ -240,6 +283,7 @@ class ConversationService:
                     character_id=character.id,
                     character_name=character.name,
                     history=self.history(),
+                    touch_zones=self.touch_zones(),
                 )
             )
             if self._speech is not None:

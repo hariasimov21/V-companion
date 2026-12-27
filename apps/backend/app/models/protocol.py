@@ -9,13 +9,14 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StrictBool, TypeAdapter
 
 from app.character.registry import CHARACTER_ID_PATTERN
+from app.character.touch import ZONE_ID_PATTERN, TouchArea, TouchKind
 from app.config.settings import PrivacySettings
 from app.core.errors import ErrorCode
 from app.models.assistant import WebSource
 from app.models.avatar import Emotion, Gesture
 from app.models.state import AssistantPhase
 
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 # Ollama model names, e.g. "qwen3:14b" or "hf.co/user/repo:Q4_K_M".
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
 
@@ -74,6 +75,14 @@ class UserActivity(BaseModel):
     active: StrictBool
 
 
+class Touch(BaseModel):
+    """The user touched the avatar. Ignored unless the character is free to react."""
+
+    type: Literal["touch"] = "touch"
+    zone: str = Field(pattern=ZONE_ID_PATTERN)
+    kind: TouchKind
+
+
 class UserAudio(BaseModel):
     """A push-to-talk recording (base64 of the browser's MediaRecorder output, e.g.
     webm/opus). Transcribed locally and then handled like a typed message."""
@@ -93,6 +102,7 @@ ClientEvent = Annotated[
     | SetVoice
     | SetInitiative
     | UserActivity
+    | Touch
     | UserAudio,
     Field(discriminator="type"),
 ]
@@ -104,6 +114,13 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 class CharacterSummary(BaseModel):
     id: str
     name: str
+
+
+class TouchZone(BaseModel):
+    """A part of the avatar that reacts to touch; the first matching zone wins."""
+
+    id: str
+    areas: list[TouchArea]
 
 
 class HistoryEntry(BaseModel):
@@ -126,6 +143,7 @@ class SessionReady(BaseModel):
     character_name: str
     characters: list[CharacterSummary]
     history: list[HistoryEntry]
+    touch_zones: list[TouchZone] = Field(default_factory=list)
     ai_provider: str
     ai_is_remote: bool
     # Model in use and the ones the user can switch to (empty = not switchable).
@@ -150,6 +168,7 @@ class CharacterChanged(BaseModel):
     character_id: str
     character_name: str
     history: list[HistoryEntry]
+    touch_zones: list[TouchZone] = Field(default_factory=list)
 
 
 class ConversationCleared(BaseModel):
@@ -234,6 +253,19 @@ class AssistantMessage(BaseModel):
     voice: bool
 
 
+class TouchReaction(BaseModel):
+    """What the character says when touched: a bubble over the avatar, not a chat message.
+    Voiced like an assistant_message."""
+
+    type: Literal["touch_reaction"] = "touch_reaction"
+    text: str
+    emotion: Emotion
+    emotion_intensity: float = Field(ge=0.0, le=1.0)
+    gesture: Gesture
+    utterance_id: int
+    voice: bool
+
+
 class ErrorEvent(BaseModel):
     type: Literal["error"] = "error"
     code: ErrorCode
@@ -248,6 +280,7 @@ ServerEvent = Annotated[
     | SpeechAudio
     | SpeechEnd
     | VoiceChanged
+    | TouchReaction
     | InitiativeChanged
     | UserTranscript
     | WebSearchStarted

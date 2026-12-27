@@ -7,6 +7,8 @@ import {
   type HistoryEntry,
   type PrivacySettings,
   type ServerEvent,
+  type TouchArea,
+  type TouchZone,
   type WebSource,
 } from './types'
 
@@ -66,6 +68,20 @@ const isHistoryEntry = (value: unknown): value is HistoryEntry =>
 const isHistory = (value: unknown): value is HistoryEntry[] =>
   Array.isArray(value) && value.every(isHistoryEntry)
 
+const isTouchArea = (value: unknown): value is TouchArea =>
+  isObject(value) && ['x', 'y', 'width', 'height'].every((key) => isUnitInterval(value[key]))
+
+const isTouchZones = (value: unknown): value is TouchZone[] | undefined =>
+  value === undefined ||
+  (Array.isArray(value) &&
+    value.every(
+      (zone) =>
+        isObject(zone) &&
+        isString(zone['id']) &&
+        Array.isArray(zone['areas']) &&
+        zone['areas'].every(isTouchArea),
+    ))
+
 const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
   session_ready: (d) =>
     typeof d['protocol_version'] === 'number' &&
@@ -74,6 +90,7 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     Array.isArray(d['characters']) &&
     d['characters'].every(isCharacterSummary) &&
     isHistory(d['history']) &&
+    isTouchZones(d['touch_zones']) &&
     isString(d['ai_provider']) &&
     isBoolean(d['ai_is_remote']) &&
     (d['ai_model'] === null || isString(d['ai_model'])) &&
@@ -87,7 +104,10 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     isPrivacy(d['privacy']) &&
     isPhase(d['state']),
   character_changed: (d) =>
-    isString(d['character_id']) && isString(d['character_name']) && isHistory(d['history']),
+    isString(d['character_id']) &&
+    isString(d['character_name']) &&
+    isHistory(d['history']) &&
+    isTouchZones(d['touch_zones']),
   conversation_cleared: (d) => isString(d['character_id']),
   model_changed: (d) => isString(d['model']) && isBoolean(d['loading']),
   state_changed: (d) => isPhase(d['state']),
@@ -99,6 +119,13 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     isUnitInterval(d['emotion_intensity']) &&
     isGesture(d['gesture']) &&
     isBoolean(d['look_at_user']) &&
+    isInteger(d['utterance_id']) &&
+    isBoolean(d['voice']),
+  touch_reaction: (d) =>
+    isString(d['text']) &&
+    isEmotion(d['emotion']) &&
+    isUnitInterval(d['emotion_intensity']) &&
+    isGesture(d['gesture']) &&
     isInteger(d['utterance_id']) &&
     isBoolean(d['voice']),
   speech_audio: (d) =>

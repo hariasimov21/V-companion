@@ -3,7 +3,13 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { AvatarDirector } from '../avatar/AvatarDirector'
 import { ObservableAvatarController } from '../avatar/ObservableAvatarController'
 import { appConfig } from '../config/appConfig'
-import type { AssistantMessageEvent, ErrorEvent, ServerEvent } from '../protocol/types'
+import type {
+  AssistantMessageEvent,
+  ErrorEvent,
+  ServerEvent,
+  TouchKind,
+  TouchReactionEvent,
+} from '../protocol/types'
 import { AudioSpeechPlayer } from '../speech/AudioSpeechPlayer'
 import {
   loadCanInterrupt,
@@ -44,6 +50,8 @@ interface CompanionSession {
   /** Talking in hands-free cuts the character off, remembered on this device. */
   canInterrupt: boolean
   setCanInterrupt: (on: boolean) => void
+  /** The user touched a zone of the avatar. */
+  touch: (zone: string, kind: TouchKind) => void
   /** Chosen microphone / output ('' = system default), remembered on this device. */
   micDevice: string
   setMicDevice: (deviceId: string) => void
@@ -86,7 +94,7 @@ export function useCompanionSession(): CompanionSession {
     }
 
     /** Voiced replies play their streamed audio; the rest wait a reading-time estimate. */
-    const speak = (message: AssistantMessageEvent) => {
+    const speak = (message: AssistantMessageEvent | TouchReactionEvent) => {
       stopSpeech()
       const abort = new AbortController()
       speechAbort.current = abort
@@ -110,6 +118,9 @@ export function useCompanionSession(): CompanionSession {
         director.reset()
       } else if (event.type === 'assistant_message') {
         director.onAssistantMessage(event)
+        speak(event)
+      } else if (event.type === 'touch_reaction') {
+        director.onTouchReaction(event)
         speak(event)
       } else if (event.type === 'speech_audio') {
         voice.push(event.utterance_id, event.sample_rate, event.pcm)
@@ -237,6 +248,11 @@ export function useCompanionSession(): CompanionSession {
     setCanInterruptState(on)
   }, [])
 
+  const touch = useCallback(
+    (zone: string, kind: TouchKind) => void client.send({ type: 'touch', zone, kind }),
+    [client],
+  )
+
   const setMicDevice = useCallback((deviceId: string) => {
     saveMicDevice(deviceId)
     setMicDeviceState(deviceId)
@@ -329,6 +345,7 @@ export function useCompanionSession(): CompanionSession {
     setHandsFree,
     canInterrupt,
     setCanInterrupt,
+    touch,
   }
 }
 

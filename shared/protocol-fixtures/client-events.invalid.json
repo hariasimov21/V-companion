@@ -15,5 +15,7 @@
   { "type": "user_audio", "mime": "text/html", "audio": "PGgxPmhvbGE8L2gxPg==" },
   { "type": "user_audio", "mime": "audio/webm", "audio": "" },
   { "type": "set_initiative", "enabled": "yes" },
+  { "type": "touch", "zone": "head", "kind": "punch" },
+  { "type": "touch", "zone": "../x", "kind": "tap" },
   { "type": "user_activity" }
 ]

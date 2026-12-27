@@ -29,6 +29,8 @@ TICK_SECONDS = 5.0
 RETURN_DELAY = timedelta(seconds=4)
 RETURN_WINDOW = timedelta(minutes=5)
 RETRY_AFTER_FAILURE = timedelta(minutes=5)
+# SQLite keeps message times to the second.
+STORE_PRECISION = timedelta(seconds=1)
 
 
 def local_now() -> datetime:
@@ -110,11 +112,18 @@ class InitiativeService:
         if not config.enabled:
             return None
         last_user = self._store.last_user_message_at(character.id)
+        last_user_any = self._store.last_user_message_at(None)
+        if (
+            self._returned_at is not None
+            and last_user_any is not None
+            and last_user_any >= self._returned_at - STORE_PRECISION
+        ):
+            self._returned_at = None  # they spoke first after coming back: no greeting
         kind = choose_initiative(
             Moment(
                 now=now,
                 last_user=last_user,
-                last_user_any=self._store.last_user_message_at(None),
+                last_user_any=last_user_any,
                 returned=self._just_returned(now),
                 silence_after=self._silence_threshold(last_user),
                 min_interval=timedelta(

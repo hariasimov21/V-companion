@@ -36,6 +36,30 @@ describe('AvatarDirector', () => {
     expect(avatar.lookAt).toHaveBeenCalledWith(0, 0)
   })
 
+  it('returns to the mood of the conversation after a touch', () => {
+    vi.useFakeTimers()
+    try {
+      const avatar = fakeController()
+      const director = new AvatarDirector(avatar)
+      director.onTouchReaction({
+        type: 'touch_reaction',
+        text: '¡Oiga!',
+        emotion: 'annoyed',
+        emotion_intensity: 0.9,
+        gesture: 'shake_head',
+        utterance_id: 1,
+        voice: true,
+      })
+      expect(avatar.setExpression).toHaveBeenLastCalledWith({ emotion: 'annoyed', intensity: 0.9 })
+      expect(avatar.playMotion).toHaveBeenCalledWith('shake_head')
+      director.onPhaseChanged('idle')
+      vi.advanceTimersByTime(1200)
+      expect(avatar.setExpression).toHaveBeenLastCalledWith({ emotion: 'neutral', intensity: 0.5 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('skips the motion for gesture "none"', () => {
     const avatar = fakeController()
     new AvatarDirector(avatar).onAssistantMessage({

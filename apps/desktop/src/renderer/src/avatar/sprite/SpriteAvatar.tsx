@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useRef, useSyncExternalStore } from 'react'
+import { type CSSProperties, type ReactNode, useEffect, useRef, useSyncExternalStore } from 'react'
 
 import {
   type AvatarSnapshot,
@@ -21,9 +21,10 @@ const MOUTH_OPEN_THRESHOLD = 0.35
 interface SpriteAvatarProps {
   controller: ObservableAvatarController
   assets: SpriteAssets
+  children?: ReactNode
 }
 
-export function SpriteAvatar({ controller, assets }: SpriteAvatarProps) {
+export function SpriteAvatar({ controller, assets, children }: SpriteAvatarProps) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const motionRef = useMotionAnimation(snapshot.motion, snapshot.motionKey)
   const layered = assets.manifest.kind === 'layered'
@@ -37,10 +38,13 @@ export function SpriteAvatar({ controller, assets }: SpriteAvatarProps) {
     <div
       className="sprite-avatar"
       style={{ aspectRatio: `${canvas.width} / ${canvas.height}` }}
-      role="img"
-      aria-label={`Avatar: ${snapshot.expression.emotion}`}
     >
-      <div ref={motionRef} className="sprite-avatar__motion">
+      <div
+        ref={motionRef}
+        className="sprite-avatar__motion"
+        role="img"
+        aria-label={`Avatar: ${snapshot.expression.emotion}`}
+      >
         <div className="sprite-avatar__breath">
           <div className={`sprite-avatar__body${bobbing ? ' sprite-avatar__body--talking' : ''}`}>
             <img className="sprite-avatar__layer" src={assets.baseUrl} alt="" draggable={false} />
@@ -50,6 +54,7 @@ export function SpriteAvatar({ controller, assets }: SpriteAvatarProps) {
           </div>
         </div>
       </div>
+      {children}
     </div>
   )
 }

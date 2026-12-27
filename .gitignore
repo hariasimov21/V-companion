@@ -33,7 +33,9 @@ characters1img/
 # Characters are personal (persona prompts + art): keep them out of the public repo.
 characters/
 apps/desktop/src/renderer/src/avatar/sprite/assets/
+apps/desktop/src/renderer/src/scene/assets/
 *:Zone.Identifier
 
 # Private working notes (process, decisions, pending): local only
 docs/proceso.md
+docs/contexto.md

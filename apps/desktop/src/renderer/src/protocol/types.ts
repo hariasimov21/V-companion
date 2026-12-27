@@ -69,6 +69,23 @@ export interface CharacterSummary {
   name: string
 }
 
+/** Rectangle in fractions (0..1) of the avatar image. */
+export interface TouchArea {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** A part of the avatar that reacts to touch; the first matching zone wins. */
+export interface TouchZone {
+  id: string
+  areas: TouchArea[]
+}
+
+/** `stroke`: press and hold, or caress. */
+export type TouchKind = 'tap' | 'stroke'
+
 /** A past chat message, so a resumed conversation can be shown. */
 export interface HistoryEntry {
   role: 'user' | 'assistant'
@@ -88,6 +105,8 @@ export interface SessionReadyEvent {
   character_name: string
   characters: CharacterSummary[]
   history: HistoryEntry[]
+  /** Empty or absent: this character does not react to touch. */
+  touch_zones?: TouchZone[]
   ai_provider: string
   ai_is_remote: boolean
   /** Model in use and the installed ones the user can switch to (empty = not switchable). */
@@ -111,6 +130,7 @@ export interface CharacterChangedEvent {
   character_id: string
   character_name: string
   history: HistoryEntry[]
+  touch_zones?: TouchZone[]
 }
 
 /** Broadcast after a character's conversation was forgotten: empty the chat. */
@@ -143,6 +163,17 @@ export interface AssistantMessageEvent {
   gesture: Gesture
   look_at_user: boolean
   /** When `voice` is true, speech_audio chunks for this utterance follow, then speech_end. */
+  utterance_id: number
+  voice: boolean
+}
+
+/** What the character says when touched: a bubble over the avatar, not a chat message. */
+export interface TouchReactionEvent {
+  type: 'touch_reaction'
+  text: string
+  emotion: Emotion
+  emotion_intensity: number
+  gesture: Gesture
   utterance_id: number
   voice: boolean
 }
@@ -206,6 +237,7 @@ export type ServerEvent =
   | WebSearchEvent
   | StateChangedEvent
   | AssistantMessageEvent
+  | TouchReactionEvent
   | ErrorEvent
 
 // --- Client -> Server ---------------------------------------------------------
@@ -253,6 +285,13 @@ export interface UserActivityEvent {
   active: boolean
 }
 
+/** The user touched the avatar; ignored by the backend while the character is busy. */
+export interface TouchEvent {
+  type: 'touch'
+  zone: string
+  kind: TouchKind
+}
+
 /** A push-to-talk recording: base64 of the MediaRecorder output (e.g. webm/opus). */
 export interface UserAudioEvent {
   type: 'user_audio'
@@ -269,4 +308,5 @@ export type ClientEvent =
   | SetVoiceEvent
   | SetInitiativeEvent
   | UserActivityEvent
+  | TouchEvent
   | UserAudioEvent

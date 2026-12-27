@@ -155,7 +155,7 @@ async def test_runaway_speech_is_cut_to_what_the_text_needs() -> None:
     engine._model = model
     engine._voice_refs["akari"] = Ref()
     voice = server.Voice("akari", Path("unused.wav"), "Hola.")
-    text = "¿Sí, señor? ¿Me llamaba?"
+    text = "Hola, ¿cómo estás hoy?"
 
     audio = b"".join([chunk async for chunk in engine.stream(voice, text, "Spanish")])
 

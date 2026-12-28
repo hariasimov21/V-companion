@@ -177,3 +177,21 @@ def test_initiative_is_off_by_default_and_remembered(client: TestClient) -> None
         assert receive(ws) == {"type": "initiative_changed", "enabled": True}
     with client.websocket_connect("/ws") as ws:
         assert receive(ws)["initiative_enabled"] is True
+
+
+def test_memory_can_be_read_and_corrected(client: TestClient) -> None:
+    with client.websocket_connect("/ws") as ws:
+        receive(ws)  # session_ready
+        ws.send_json({"type": "get_memory"})
+        assert receive(ws) == {
+            "type": "memory",
+            "character_id": "testy",
+            "facts": [],
+            "summary": "",
+            "enabled": True,
+        }
+        ws.send_json({"type": "edit_memory", "facts": ["Se llama Jaime"], "summary": ""})
+        edited = receive(ws)
+        assert edited["facts"] == ["Se llama Jaime"]
+        ws.send_json({"type": "get_memory"})
+        assert receive(ws)["facts"] == ["Se llama Jaime"]

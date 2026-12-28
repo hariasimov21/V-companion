@@ -1,5 +1,7 @@
 [
   { "type": "unknown_event" },
+  { "type": "memory", "character_id": "mimi", "facts": "Se llama Jaime", "summary": "", "enabled": true },
+  { "type": "memory", "character_id": "mimi", "facts": [], "summary": "" },
   { "type": "state_changed", "state": "dancing" },
   {
     "type": "assistant_message",

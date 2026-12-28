@@ -48,6 +48,7 @@ from app.models.protocol import (
     CharacterChanged,
     ConversationCleared,
     HistoryEntry,
+    MemoryState,
     ModelChanged,
     ServerEvent,
     TouchReaction,
@@ -444,6 +445,40 @@ class ConversationService:
     def long_term_memory(self) -> LongTermMemory:
         return self._store.get_long_term(self._character.id)
 
+    def memory_state(self) -> MemoryState:
+        """What the active character remembers, as shown in the "what I remember" panel."""
+        return self._memory_state(self._character.id)
+
+    async def edit_memory(self, facts: list[str], summary: str) -> None:
+        """The user corrected what the active character remembers. Only facts and summary
+        change: the conversation stays, and so does which messages are already folded in."""
+        character = self._character
+        cleaned = list(dict.fromkeys(f.strip() for f in facts if f.strip()))
+        current = self._store.get_long_term(character.id)
+        # An update running now started from the old memory and would bring back what the
+        # user removed: it is discarded, and its messages stay pending for the next one.
+        self._memory_generation[character.id] += 1
+        self._store.save_long_term(
+            character.id,
+            LongTermMemory(
+                facts=cleaned, summary=summary.strip(), covered_until=current.covered_until
+            ),
+        )
+        log.info(
+            "Long-term memory edited by the user",
+            extra={"fields": {"character": character.id, "facts": len(cleaned)}},
+        )
+        await self._publisher.publish(self._memory_state(character.id))
+
+    def _memory_state(self, character_id: str) -> MemoryState:
+        memory = self._store.get_long_term(character_id)
+        return MemoryState(
+            character_id=character_id,
+            facts=memory.facts,
+            summary=memory.summary,
+            enabled=self._consolidator is not None,
+        )
+
     async def aclose(self) -> None:
         if self._consolidation is not None:
             self._consolidation.cancel()
@@ -727,7 +762,7 @@ class ConversationService:
                 self._memory_update_failed(character, chunk, type(exc).__name__)
                 return
             if self._memory_generation[character.id] != generation:
-                return  # The conversation was forgotten meanwhile.
+                return  # The conversation was forgotten, or the user edited the memory.
             if not self._store.commit_consolidation(
                 character.id, updated, memory.covered_until, chunk[0].id
             ):
@@ -737,6 +772,7 @@ class ConversationService:
                 )
                 return
             memory = updated
+            await self._publisher.publish(self._memory_state(character.id))
             self._memory_failures.pop(character.id, None)
             self._memory_retry_at.pop(character.id, None)
             log.info(

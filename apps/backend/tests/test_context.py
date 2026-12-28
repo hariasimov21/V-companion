@@ -36,6 +36,7 @@ from app.memory.store import (
     SqliteConversationStore,
     StoredMessage,
 )
+from app.models.protocol import MemoryState
 from app.web.search import SearchResult, WebFindings, WebSearch
 
 PERSONAS = [2300, 5600]
@@ -43,8 +44,11 @@ WINDOWS = [8192, 12288, 16384]
 
 
 class Publisher:
+    def __init__(self) -> None:
+        self.events: list[object] = []
+
     async def publish(self, event: object) -> None:
-        pass
+        self.events.append(event)
 
 
 class ContextProvider(AIProvider):
@@ -147,13 +151,14 @@ def make_service(
     store: InMemoryConversationStore | SqliteConversationStore | None = None,
     web_search: WebSearch | None = None,
     memory_batch: int = 6,
+    publisher: Publisher | None = None,
 ) -> ConversationService:
     return ConversationService(
         provider=provider,
         character=character,
         store=store or InMemoryConversationStore(),
         state=CharacterStateStore(),
-        publisher=Publisher(),
+        publisher=publisher or Publisher(),
         timeout_seconds=5,
         context_messages=30,
         consolidator=MemoryConsolidator(provider, timeout_seconds=5),
@@ -519,3 +524,62 @@ async def test_a_long_backlog_is_folded_in_requests_that_fit(tmp_path: Path) -> 
     assert provider.oversized == []  # ...each one fitting the window
     covered = store.get_long_term("testy").covered_until
     assert covered >= 100  # and the whole backlog that left the prompt was folded
+
+
+@pytest.mark.anyio
+async def test_the_user_can_correct_what_the_character_remembers(tmp_path: Path) -> None:
+    store = InMemoryConversationStore()
+    publisher = Publisher()
+    service = make_service(
+        ContextProvider(8192), make_character(tmp_path, 2300), store, None, 6, publisher
+    )
+    store.save_long_term("testy", LongTermMemory(["Se llama Jame", "Odia el café"], "Hola.", 7))
+
+    state = service.memory_state()
+    assert (state.facts, state.summary, state.enabled) == (
+        ["Se llama Jame", "Odia el café"],
+        "Hola.",
+        True,
+    )
+
+    await service.edit_memory(
+        ["  Se llama Jaime ", "", "Se llama Jaime", "Tiene un perro"], " Hola. "
+    )
+    saved = store.get_long_term("testy")
+    assert saved.facts == ["Se llama Jaime", "Tiene un perro"]  # trimmed, no blanks or repeats
+    assert saved.summary == "Hola."
+    assert saved.covered_until == 7  # which messages are folded in does not change
+    assert publisher.events[-1] == MemoryState(
+        character_id="testy", facts=saved.facts, summary="Hola.", enabled=True
+    )
+    assert "Se llama Jaime" in service._system_prompt(
+        service.character
+    )  # the next reply already uses it
+
+
+@pytest.mark.anyio
+async def test_an_edit_wins_over_a_memory_update_in_flight(tmp_path: Path) -> None:
+    provider = ContextProvider(8192)
+    provider.memory_delay = 0.05
+    store = InMemoryConversationStore()
+    publisher = Publisher()
+    service = make_service(provider, make_character(tmp_path, 5600), store, None, 6, publisher)
+    i = 0
+    while service._consolidation is None:
+        await service.handle_user_message(user_text(i))
+        await service.finish_speaking()
+        i += 1
+    await service.edit_memory(["Se llama Jaime"], "")
+    await service._consolidation
+
+    # The update started from the old memory: dropped, so the edit survives...
+    assert store.get_long_term("testy").facts == ["Se llama Jaime"]
+    assert store.get_long_term("testy").covered_until == 0
+    # ...and its messages are folded in later, on top of the edited memory.
+    provider.memory_delay = 0
+    await say(service, user_text(i))
+    memory = store.get_long_term("testy")
+    assert memory.covered_until > 0
+    assert "Se llama Jaime" in provider.memory_requests[-1].messages[0].content
+    # The open panel is told about the automatic update too.
+    assert any(isinstance(e, MemoryState) and e.facts == memory.facts for e in publisher.events)

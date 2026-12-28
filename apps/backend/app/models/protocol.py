@@ -12,11 +12,12 @@ from app.character.registry import CHARACTER_ID_PATTERN
 from app.character.touch import ZONE_ID_PATTERN, TouchArea, TouchKind
 from app.config.settings import PrivacySettings
 from app.core.errors import ErrorCode
+from app.memory.long_term import MAX_FACT_CHARS, MAX_FACTS, MAX_SUMMARY_CHARS
 from app.models.assistant import WebSource
 from app.models.avatar import Emotion, Gesture
 from app.models.state import AssistantPhase
 
-PROTOCOL_VERSION = 11
+PROTOCOL_VERSION = 12
 # Model names, e.g. "qwen3:14b", "hf.co/user/repo:Q4_K_M" or "claude-sonnet-5-6".
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
 
@@ -93,6 +94,21 @@ class UserAudio(BaseModel):
     audio: str = Field(min_length=4, max_length=2_700_000)
 
 
+class GetMemory(BaseModel):
+    """Asks what the active character remembers about the user (answered with `memory`)."""
+
+    type: Literal["get_memory"] = "get_memory"
+
+
+class EditMemory(BaseModel):
+    """Replaces what the active character remembers: the user corrected, removed or added
+    facts, or edited the summary. The conversation itself is untouched."""
+
+    type: Literal["edit_memory"] = "edit_memory"
+    facts: list[Annotated[str, Field(max_length=MAX_FACT_CHARS)]] = Field(max_length=MAX_FACTS)
+    summary: str = Field(max_length=MAX_SUMMARY_CHARS)
+
+
 ClientEvent = Annotated[
     UserMessage
     | SpeechFinished
@@ -103,7 +119,9 @@ ClientEvent = Annotated[
     | SetInitiative
     | UserActivity
     | Touch
-    | UserAudio,
+    | UserAudio
+    | GetMemory
+    | EditMemory,
     Field(discriminator="type"),
 ]
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -269,6 +287,18 @@ class TouchReaction(BaseModel):
     voice: bool
 
 
+class MemoryState(BaseModel):
+    """What a character remembers about the user, after a request, an edit or an automatic
+    memory update."""
+
+    type: Literal["memory"] = "memory"
+    character_id: str
+    facts: list[str]
+    summary: str
+    # Long-term memory may be turned off in .env: then nothing new is learned.
+    enabled: bool
+
+
 class ErrorEvent(BaseModel):
     type: Literal["error"] = "error"
     code: ErrorCode
@@ -289,6 +319,7 @@ ServerEvent = Annotated[
     | WebSearchStarted
     | StateChanged
     | AssistantMessage
+    | MemoryState
     | ErrorEvent,
     Field(discriminator="type"),
 ]

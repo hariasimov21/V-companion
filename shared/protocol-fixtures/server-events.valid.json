@@ -57,6 +57,20 @@
     "gesture": "shake_head", "utterance_id": 8, "voice": true },
   { "type": "conversation_cleared", "character_id": "mimi" },
   { "type": "model_changed", "model": "mistral-nemo:latest", "loading": true },
+  {
+    "type": "model_changed",
+    "model": "claude-sonnet-5-6",
+    "loading": false,
+    "provider": "anthropic",
+    "remote": true
+  },
+  {
+    "type": "memory",
+    "character_id": "mimi",
+    "facts": ["Se llama Jaime"],
+    "summary": "Hablamos de su paseo con Toby.",
+    "enabled": true
+  },
   { "type": "speech_audio", "utterance_id": 7, "seq": 0, "sample_rate": 24000, "pcm": "AAD/fw==" },
   { "type": "speech_end", "utterance_id": 7, "ok": true },
   { "type": "voice_changed", "available": false, "enabled": true, "mic_available": false },

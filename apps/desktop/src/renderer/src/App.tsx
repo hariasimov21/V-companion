@@ -5,6 +5,7 @@ import { TouchLayer } from './avatar/touch/TouchLayer'
 import { CharacterPicker } from './components/CharacterPicker'
 import { ChatPanel } from './components/ChatPanel'
 import { ForgetConversationButton } from './components/ForgetConversationButton'
+import { MemoryPanel } from './components/MemoryPanel'
 import { StatusBar } from './components/StatusBar'
 import { loadSceneEffects, saveSceneEffects } from './scene/light'
 import { hasScene, SceneBackground } from './scene/SceneBackground'
@@ -25,6 +26,8 @@ export function App() {
     sendUserMessage,
     selectCharacter,
     clearConversation,
+    requestMemory,
+    editMemory,
     selectModel,
     setVoice,
     setInitiative,
@@ -90,6 +93,14 @@ export function App() {
                 currentId={session.characterId}
                 disabled={!selectCanSwitchCharacter(state)}
                 onSelect={selectCharacter}
+              />
+              <MemoryPanel
+                key={`memory-${session.characterId}`}
+                characterName={session.characterName}
+                memory={state.memory}
+                disabled={state.connection !== 'connected'}
+                onOpen={requestMemory}
+                onSave={editMemory}
               />
               <ForgetConversationButton
                 key={session.characterId}

@@ -65,6 +65,9 @@ const isHistoryEntry = (value: unknown): value is HistoryEntry =>
   isOptional(isString)(value['content']) &&
   isOptional(isSources)(value['sources'])
 
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isString)
+
 const isHistory = (value: unknown): value is HistoryEntry[] =>
   Array.isArray(value) && value.every(isHistoryEntry)
 
@@ -109,6 +112,11 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     isHistory(d['history']) &&
     isTouchZones(d['touch_zones']),
   conversation_cleared: (d) => isString(d['character_id']),
+  memory: (d) =>
+    isString(d['character_id']) &&
+    isStringList(d['facts']) &&
+    isString(d['summary']) &&
+    isBoolean(d['enabled']),
   model_changed: (d) =>
     isString(d['model']) &&
     isBoolean(d['loading']) &&

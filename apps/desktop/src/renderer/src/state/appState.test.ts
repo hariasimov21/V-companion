@@ -158,6 +158,68 @@ describe('appReducer', () => {
     expect(selectCanClearConversation(cleared)).toBe(false)
   })
 
+  it('keeps what the active character remembers, and drops it when that changes', () => {
+    const ready: AppState = {
+      ...connected,
+      session: {
+        characterId: 'mimi',
+        characterName: 'Mimi',
+        characters: [],
+        aiProvider: 'ollama',
+        aiIsRemote: false,
+        aiModel: 'qwen3:14b',
+        aiModels: ['qwen3:14b'],
+        modelLoading: false,
+        voiceAvailable: false,
+        voiceEnabled: true,
+        micAvailable: false,
+        initiativeEnabled: false,
+        privacy: {
+          microphone_enabled: false,
+          camera_enabled: false,
+          remote_vision_enabled: false,
+          web_search_enabled: false,
+        },
+      },
+    }
+    const memory = (characterId: string): AppAction => ({
+      type: 'server_event',
+      event: {
+        type: 'memory',
+        character_id: characterId,
+        facts: ['Se llama Jaime'],
+        summary: 'Paseo con Toby.',
+        enabled: true,
+      },
+    })
+    expect(run([memory('akari')], ready).memory).toBeNull() // another character's
+    const known = run([memory('mimi')], ready)
+    expect(known.memory).toEqual({ facts: ['Se llama Jaime'], summary: 'Paseo con Toby.', enabled: true })
+
+    const cleared = run(
+      [{ type: 'server_event', event: { type: 'conversation_cleared', character_id: 'mimi' } }],
+      known,
+    )
+    expect(cleared.memory).toEqual({ facts: [], summary: '', enabled: true })
+
+    const switched = run(
+      [
+        {
+          type: 'server_event',
+          event: {
+            type: 'character_changed',
+            character_id: 'akari',
+            character_name: 'Akari',
+            history: [],
+            touch_zones: [],
+          },
+        },
+      ],
+      known,
+    )
+    expect(switched.memory).toBeNull()
+  })
+
   it('blocks sending and shows loading while a model loads', () => {
     const ready: AppState = {
       ...connected,

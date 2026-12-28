@@ -3,7 +3,7 @@
  * Both sides are tested against shared/protocol-fixtures/ to catch drift.
  */
 
-export const PROTOCOL_VERSION = 11
+export const PROTOCOL_VERSION = 12
 
 export const EMOTIONS = [
   'neutral',
@@ -223,6 +223,16 @@ export interface WebSearchEvent {
   query: string
 }
 
+/** What a character remembers about the user (after a request, an edit or an update). */
+export interface MemoryEvent {
+  type: 'memory'
+  character_id: string
+  facts: string[]
+  summary: string
+  /** Long-term memory is on in .env; off means nothing new is learned. */
+  enabled: boolean
+}
+
 export interface ErrorEvent {
   type: 'error'
   code: ErrorCode
@@ -243,6 +253,7 @@ export type ServerEvent =
   | StateChangedEvent
   | AssistantMessageEvent
   | TouchReactionEvent
+  | MemoryEvent
   | ErrorEvent
 
 // --- Client -> Server ---------------------------------------------------------
@@ -304,6 +315,21 @@ export interface UserAudioEvent {
   audio: string
 }
 
+/** Asks what the active character remembers (answered with a `memory` event). */
+export interface GetMemoryEvent {
+  type: 'get_memory'
+}
+
+/** Replaces what the active character remembers; the conversation is untouched. */
+export interface EditMemoryEvent {
+  type: 'edit_memory'
+  facts: string[]
+  summary: string
+}
+
+/** Limits the backend enforces on an edit. */
+export const MEMORY_LIMITS = { facts: 40, factChars: 240, summaryChars: 2400 } as const
+
 export type ClientEvent =
   | UserMessageEvent
   | SpeechFinishedEvent
@@ -315,3 +341,5 @@ export type ClientEvent =
   | UserActivityEvent
   | TouchEvent
   | UserAudioEvent
+  | GetMemoryEvent
+  | EditMemoryEvent

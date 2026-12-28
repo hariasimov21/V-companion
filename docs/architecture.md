@@ -126,7 +126,7 @@ usuario sale de `ERROR` directamente a `THINKING`.
 | **Nube opcional: `HybridProvider`** (`app/ai/providers/hybrid.py`, `anthropic_provider.py`) | Con `PRIVACY_CLOUD_AI_ENABLED` (apagado por defecto) el selector suma los modelos Claude a los de Ollama, y los mensajes van solo al modelo elegido: lo local sigue siendo el valor por defecto. SDK oficial `anthropic`, importado solo si el interruptor está encendido. El prompt de sistema va con `cache_control` (la persona casi no cambia). El esquema de respuesta va por `output_config.format`, cerrado con `additionalProperties: false` y sin `minimum`/`minLength`, que el parser sigue validando. `effort` es `low` para que la charla sea ágil, y hay *fallback* del servidor ante rechazos (salvo Haiku). La ventana se limita con `CLOUD_CONTEXT_TOKENS` para acotar el costo. `prompt_tokens` = entrada + caché, que calibra el estimador. `model_changed` informa `provider`/`remote` para que el indicador muestre cuándo sale información. La visión sigue local. |
 | **Docker solo para SearXNG** (`infra/searxng/compose.yml`) | Es el único servicio externo; se arranca aparte con `make search`, ligado a `127.0.0.1`, con versión fijada y la clave generada en `data/` (no en el repo). El resto corre en local sin contenedores. |
 
-## Protocolo WebSocket (v11)
+## Protocolo WebSocket (v12)
 
 Definido en `apps/backend/app/models/protocol.py` y `apps/desktop/src/renderer/src/protocol/types.ts`.
 
@@ -144,6 +144,8 @@ Definido en `apps/backend/app/models/protocol.py` y `apps/desktop/src/renderer/s
 | `user_activity` | `active` | El usuario está escribiendo o grabando (nunca qué escribe): el personaje no habla primero mientras tanto. |
 | `select_model` | `model` (instalado en Ollama, o Claude si la nube está activada) | Cambia el modelo para todos los personajes; se recuerda. `busy` si hay un turno o una carga en curso. |
 | `clear_conversation` | — | Olvida la conversación y la memoria a largo plazo del personaje activo (también en disco). `busy` si hay un turno en curso. |
+| `get_memory` | — | Pide lo que recuerda el personaje activo; responde `memory` solo a ese cliente. |
+| `edit_memory` | `facts` (≤ 40, ≤ 240 caracteres cada uno), `summary` (≤ 2400) | Reemplaza datos y resumen del personaje activo (se limpian espacios, vacíos y repetidos); la conversación y lo ya resumido (`covered_until`) no cambian. Una actualización automática en curso se descarta para no pisar la edición. |
 
 **Servidor → cliente**
 
@@ -152,7 +154,8 @@ Definido en `apps/backend/app/models/protocol.py` y `apps/desktop/src/renderer/s
 | `session_ready` | `protocol_version`, `character_id`, `character_name`, `characters` (`[{id, name}]`), `history`, `ai_provider`, `ai_is_remote`, `ai_model`, `ai_models`, `ai_model_loading`, `voice_available`, `voice_enabled`, `mic_available`, `initiative_enabled`, `privacy` (incluye `web_search_enabled`), `state` |
 | `character_changed` | `character_id`, `character_name`, `history` (a todos los clientes) |
 | `conversation_cleared` | `character_id` (a todos los clientes; vacían el chat) |
-| `model_changed` | `model`, `loading` (primero `true` mientras carga, luego `false`) |
+| `model_changed` | `model`, `loading` (primero `true` mientras carga, luego `false`), `provider`, `remote` |
+| `memory` | `character_id`, `facts`, `summary`, `enabled` (memoria a largo plazo activa): tras `get_memory`, tras una edición y tras cada actualización automática (a todos) |
 | `state_changed` | `state`: `idle \| listening \| thinking \| speaking \| error` |
 | `assistant_message` | `text` (lo que dice en voz alta), `content` (ayuda detallada en Markdown: pasos, comandos, código; se muestra en el chat y no se lee), `sources` (`[{title, url}]` si buscó en internet), `emotion`, `emotion_intensity` (0–1), `gesture`, `look_at_user`, `utterance_id`, `voice` (si `true`, siguen `speech_audio` y `speech_end`) |
 | `speech_audio` | `utterance_id`, `seq`, `sample_rate`, `pcm` (base64, PCM 16 bits LE mono) |

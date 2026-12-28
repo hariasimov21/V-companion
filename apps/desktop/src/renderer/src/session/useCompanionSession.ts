@@ -33,6 +33,10 @@ interface CompanionSession {
   sendUserMessage: (text: string) => boolean
   selectCharacter: (characterId: string) => boolean
   clearConversation: () => boolean
+  /** Asks what the active character remembers (arrives in `state.memory`). */
+  requestMemory: () => boolean
+  /** Replaces what the active character remembers. */
+  editMemory: (facts: string[], summary: string) => boolean
   selectModel: (model: string) => boolean
   setVoice: (enabled: boolean) => boolean
   /** Lets the character speak first (remembered by the backend). */
@@ -294,6 +298,13 @@ export function useCompanionSession(): CompanionSession {
     [client],
   )
 
+  const requestMemory = useCallback(() => client.send({ type: 'get_memory' }), [client])
+
+  const editMemory = useCallback(
+    (facts: string[], summary: string) => client.send({ type: 'edit_memory', facts, summary }),
+    [client],
+  )
+
   const selectModel = useCallback(
     (model: string) => client.send({ type: 'select_model', model }),
     [client],
@@ -330,6 +341,8 @@ export function useCompanionSession(): CompanionSession {
     sendUserMessage,
     selectCharacter,
     clearConversation,
+    requestMemory,
+    editMemory,
     selectModel,
     setVoice,
     setInitiative,

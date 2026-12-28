@@ -397,6 +397,14 @@ personalidad, con un tamaño que se adapta a la ventana y al largo de la persona
 actualización falla no se pierde nada: esos mensajes quedan pendientes y se reintenta más
 tarde. Cada personaje tiene la suya.
 
+El botón **🧠 Lo que recuerda de ti** (bajo el selector) abre un panel con lo que el
+personaje activo sabe de ti: los datos (los primeros pesan más; si falta espacio, solo se
+usan esos) y el resumen de lo hablado. Puedes corregir un dato, borrarlo, subirlo o añadir
+otro, editar el resumen u **olvidar todo lo que recuerda** sin borrar la conversación. Si
+editas mientras se está actualizando su memoria en segundo plano, gana tu versión: esa
+actualización se descarta y sus mensajes se vuelven a resumir encima de lo que corregiste.
+El panel se refresca solo cuando la memoria se actualiza.
+
 El botón **Olvidar conversación** (bajo el selector, pide confirmación) borra
 la del personaje activo y su memoria a largo plazo; para borrar todas, cierra el backend y elimina ese archivo.
 
@@ -518,6 +526,7 @@ los personajes, micrófono y manos libres.
 - [x] FastAPI + WebSocket con protocolo tipado (Pydantic ↔ TypeScript) y fixtures compartidas
 - [x] `AIProvider` + `MockAIProvider`; selección por `.env`
 - [x] `OllamaProvider` (modelos locales): structured outputs, historial de conversación, precarga del modelo, reintento ante respuestas vacías, errores claros
+- [x] Panel «Lo que recuerda de ti»: ver y corregir la memoria a largo plazo
 - [x] Claude en la nube opcional (`PRIVACY_CLOUD_AI_ENABLED`, apagado por defecto), elegible en el selector de modelos
 - [ ] `OpenAIProvider` (stub por ahora)
 - [x] Respuestas estructuradas validadas con valores seguros por defecto

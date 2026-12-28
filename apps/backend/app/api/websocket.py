@@ -12,7 +12,9 @@ from app.models.protocol import (
     CharacterSummary,
     ClearConversation,
     ClientEvent,
+    EditMemory,
     ErrorEvent,
+    GetMemory,
     SelectCharacter,
     SelectModel,
     SessionReady,
@@ -90,6 +92,10 @@ async def _dispatch(container: AppContainer, websocket: WebSocket, event: Client
                 container.initiative.set_user_active(websocket, active)
             case Touch(zone=zone, kind=kind):
                 await container.conversation.handle_touch(zone, kind)
+            case GetMemory():
+                await container.connections.send(websocket, container.conversation.memory_state())
+            case EditMemory(facts=facts, summary=summary):
+                await container.conversation.edit_memory(facts, summary)
             case UserAudio(audio=audio):
                 try:
                     recording = base64.b64decode(audio, validate=True)

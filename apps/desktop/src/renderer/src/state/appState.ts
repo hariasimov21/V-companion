@@ -76,7 +76,15 @@ export interface AppState {
   searching: string | null
   touchZones: TouchZone[]
   touchBubble: TouchBubble | null
+  /** What the active character remembers; null until the panel asks for it. */
+  memory: MemoryView | null
   nextId: number
+}
+
+export interface MemoryView {
+  facts: string[]
+  summary: string
+  enabled: boolean
 }
 
 export type AppAction =
@@ -100,6 +108,7 @@ export const initialAppState: AppState = {
   searching: null,
   touchZones: [],
   touchBubble: null,
+  memory: null,
   nextId: 1,
 }
 
@@ -142,6 +151,7 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
           phase: event.state,
           touchZones: event.touch_zones ?? [],
           touchBubble: null,
+          memory: null,
           session: {
             characterId: event.character_id,
             characterName: event.character_name,
@@ -174,12 +184,27 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
           lastError: null,
           touchZones: event.touch_zones ?? [],
           touchBubble: null,
+          memory: null,
         },
         event.history,
       )
     case 'conversation_cleared':
       if (state.session?.characterId !== event.character_id) return state
-      return { ...state, messages: [], emotion: 'neutral', lastError: null, searching: null }
+      return {
+        ...state,
+        messages: [],
+        emotion: 'neutral',
+        lastError: null,
+        searching: null,
+        // Forgetting the conversation also forgets what it remembered.
+        memory: state.memory && { ...state.memory, facts: [], summary: '' },
+      }
+    case 'memory':
+      if (state.session?.characterId !== event.character_id) return state
+      return {
+        ...state,
+        memory: { facts: event.facts, summary: event.summary, enabled: event.enabled },
+      }
     case 'model_changed':
       return {
         ...state,

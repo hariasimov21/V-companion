@@ -187,6 +187,8 @@ function reduceServerEvent(state: AppState, event: ServerEvent): AppState {
           ...state.session,
           aiModel: event.model,
           modelLoading: event.loading,
+          aiProvider: event.provider || state.session.aiProvider,
+          aiIsRemote: event.remote ?? state.session.aiIsRemote,
         },
         lastError: null,
       }

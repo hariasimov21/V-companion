@@ -46,11 +46,19 @@ class Proactivity(BaseModel):
     minimum_interval_seconds: int = Field(default=1800, ge=0)
 
 
+class CharacterMemory(BaseModel):
+    """Optional per-character limit for long-term memory in the prompt (tokens). Unset: the
+    app-wide LONG_TERM_MEMORY_MAX_TOKENS. Either way it shrinks when the window is tight."""
+
+    max_tokens: int | None = Field(default=None, ge=100, le=4000)
+
+
 class CharacterConfig(BaseModel):
     character: CharacterIdentity
     personality: Personality = Personality()
     behavior: Behavior = Behavior()
     proactivity: Proactivity = Proactivity()
+    memory: CharacterMemory = CharacterMemory()
     # Contents of `character.prompt_file`, filled in by load_character_config.
     persona_prompt: str = ""
 

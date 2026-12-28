@@ -199,6 +199,20 @@ describe('appReducer', () => {
     })
     expect(selectDisplayStatus(loaded)).toBe('idle')
     expect(selectCanSend(loaded)).toBe(true)
+    expect(loaded.session?.aiIsRemote).toBe(false)
+
+    const cloud = appReducer(loaded, {
+      type: 'server_event',
+      event: {
+        type: 'model_changed',
+        model: 'claude-sonnet-5-6',
+        loading: false,
+        provider: 'anthropic',
+        remote: true,
+      },
+    })
+    expect(cloud.session?.aiProvider).toBe('anthropic')
+    expect(cloud.session?.aiIsRemote).toBe(true)
   })
 
   it('tracks voice availability and the toggle', () => {

@@ -20,6 +20,8 @@ interface ManifestCommon {
   id: string
   canvas: { width: number; height: number }
   base: string
+  /** Fraction of the figure shown from the top (e.g. 0.68: down to the thighs). Default 1. */
+  visibleHeight?: number
 }
 
 export interface StaticSpriteManifest extends ManifestCommon {
@@ -70,6 +72,10 @@ export function parseSpriteManifest(data: unknown): SpriteManifest | null {
   const { canvas, regions, sources } = data
   if (!isObject(canvas) || !isPositive(canvas['width']) || !isPositive(canvas['height'])) return null
   if (typeof data['base'] !== 'string') return null
+  const visible = data['visibleHeight']
+  if (visible !== undefined && !(typeof visible === 'number' && visible >= 0.2 && visible <= 1)) {
+    return null
+  }
   if (data['kind'] === 'static') return data as unknown as StaticSpriteManifest
   // Manifests from before `kind` existed are layered.
   if (data['kind'] !== undefined && data['kind'] !== 'layered') return null

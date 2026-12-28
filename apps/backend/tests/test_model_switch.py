@@ -92,8 +92,8 @@ async def test_switch_unloads_old_loads_new_saves_choice_and_keeps_memory(
     ]
     assert store.get_preferred_model() == "mistral-nemo:latest"
     assert [e for e in publisher.events if isinstance(e, ModelChanged)] == [
-        ModelChanged(model="mistral-nemo:latest", loading=True),
-        ModelChanged(model="mistral-nemo:latest", loading=False),
+        ModelChanged(model="mistral-nemo:latest", loading=True, provider="mock"),
+        ModelChanged(model="mistral-nemo:latest", loading=False, provider="mock"),
     ]
     # The conversation is untouched and the new model gets it on the next turn.
     await service.handle_user_message("¿cómo me llamo?")

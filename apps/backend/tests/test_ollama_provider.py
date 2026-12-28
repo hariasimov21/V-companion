@@ -282,3 +282,21 @@ async def test_qwen3_gets_presence_penalty_and_others_do_not() -> None:
     options = [b for p, b in calls if p == "/api/chat"][-1]["options"]
     assert options["presence_penalty"] == 1.0
     assert options["num_ctx"] == 16384  # shared options are kept
+
+
+@pytest.mark.anyio
+async def test_reports_the_real_prompt_size() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"message": {"role": "assistant", "content": "{}"}, "prompt_eval_count": 1374},
+        )
+
+    result = await make_provider(handler).chat_with_usage(CONTEXT)
+    assert result.text == "{}"
+    assert result.prompt_tokens == 1374
+
+    def without_count(request: httpx.Request) -> httpx.Response:
+        return ok_response("{}")
+
+    assert (await make_provider(without_count).chat_with_usage(CONTEXT)).prompt_tokens is None

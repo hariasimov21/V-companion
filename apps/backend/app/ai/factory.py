@@ -1,4 +1,5 @@
 from app.ai.base import AIProvider
+from app.ai.providers.hybrid import HybridProvider
 from app.ai.providers.mock import MockAIProvider
 from app.ai.providers.ollama_provider import OllamaProvider, parse_think_setting
 from app.ai.providers.openai_provider import OpenAIProvider
@@ -16,7 +17,28 @@ def create_ai_provider(settings: Settings) -> AIProvider:
                 raise ConfigError("AI_PROVIDER=openai requires OPENAI_API_KEY in .env")
             return OpenAIProvider(api_key=key, model=settings.openai_model)
         case AIProviderName.OLLAMA:
-            return _create_ollama_provider(settings)
+            local = _create_ollama_provider(settings)
+            if not settings.privacy_cloud_ai_enabled:
+                return local
+            return HybridProvider(local, _create_cloud_provider(settings))
+
+
+def _create_cloud_provider(settings: Settings) -> AIProvider:
+    # Imported only when the user turned the cloud on.
+    from app.ai.providers.anthropic_provider import AnthropicProvider
+
+    models = settings.anthropic_model_list
+    if not models:
+        raise ConfigError("PRIVACY_CLOUD_AI_ENABLED=true requires ANTHROPIC_MODELS in .env")
+    if settings.anthropic_effort not in {"low", "medium", "high"}:
+        raise ConfigError(f"Invalid ANTHROPIC_EFFORT value: {settings.anthropic_effort!r}")
+    return AnthropicProvider(
+        api_key=settings.anthropic_api_key,
+        models=models,
+        timeout_seconds=settings.ai_timeout_seconds,
+        effort=settings.anthropic_effort,
+        context_tokens=settings.cloud_context_tokens,
+    )
 
 
 def _create_ollama_provider(settings: Settings) -> OllamaProvider:

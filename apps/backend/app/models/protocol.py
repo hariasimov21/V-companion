@@ -16,8 +16,8 @@ from app.models.assistant import WebSource
 from app.models.avatar import Emotion, Gesture
 from app.models.state import AssistantPhase
 
-PROTOCOL_VERSION = 10
-# Ollama model names, e.g. "qwen3:14b" or "hf.co/user/repo:Q4_K_M".
+PROTOCOL_VERSION = 11
+# Model names, e.g. "qwen3:14b", "hf.co/user/repo:Q4_K_M" or "claude-sonnet-5-6".
 MODEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
 
 # --- Client -> Server -------------------------------------------------------
@@ -184,6 +184,9 @@ class ModelChanged(BaseModel):
     type: Literal["model_changed"] = "model_changed"
     model: str
     loading: bool
+    # Who reads the messages now (e.g. "ollama", or "anthropic" for a cloud model).
+    provider: str = ""
+    remote: bool = False
 
 
 class SpeechAudio(BaseModel):

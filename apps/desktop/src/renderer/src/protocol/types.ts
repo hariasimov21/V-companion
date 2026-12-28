@@ -3,7 +3,7 @@
  * Both sides are tested against shared/protocol-fixtures/ to catch drift.
  */
 
-export const PROTOCOL_VERSION = 9
+export const PROTOCOL_VERSION = 11
 
 export const EMOTIONS = [
   'neutral',
@@ -54,6 +54,8 @@ export interface PrivacySettings {
   remote_vision_enabled: boolean
   /** The character may search the internet (local SearXNG). */
   web_search_enabled: boolean
+  /** Cloud models (Claude) can be picked; older backends do not send it. */
+  cloud_ai_enabled?: boolean
 }
 
 /** A web page a reply was based on. */
@@ -144,6 +146,9 @@ export interface ModelChangedEvent {
   type: 'model_changed'
   model: string
   loading: boolean
+  /** Who reads the messages now, e.g. "ollama" or "anthropic" (cloud). */
+  provider?: string
+  remote?: boolean
 }
 
 export interface StateChangedEvent {

@@ -18,6 +18,13 @@ class ChatContext(BaseModel):
     response_schema: dict[str, Any] | None = None
 
 
+class ChatResult(BaseModel):
+    text: str
+    # Tokens the model really read for this request (template included), when the provider
+    # reports it. Everything else in the app only estimates token counts.
+    prompt_tokens: int | None = None
+
+
 class ImageInput(BaseModel):
     data: bytes
     mime_type: str = "image/jpeg"
@@ -36,6 +43,10 @@ class AIProvider(ABC):
 
     @abstractmethod
     async def chat(self, context: ChatContext) -> str: ...
+
+    async def chat_with_usage(self, context: ChatContext) -> ChatResult:
+        """Like `chat`, plus the real prompt size when the provider can tell it."""
+        return ChatResult(text=await self.chat(context))
 
     @abstractmethod
     async def analyze_image(self, image: ImageInput, prompt: str) -> str: ...

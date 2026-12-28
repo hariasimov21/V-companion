@@ -221,6 +221,13 @@ def prepare(config_path: Path) -> None:
     details = (build_layered if layered else build_static)(config, images, output_dir)
 
     manifest = {"version": MANIFEST_VERSION, "id": sprite_id, "base": "base.webp", **details}
+    # Framing: show only the top part of the figure (e.g. down to the thighs). The image is
+    # kept whole, so face layers and touch zones keep their coordinates.
+    if "visible_height" in config:
+        visible = float(config["visible_height"])
+        if not 0.2 <= visible <= 1.0:
+            sys.exit(f"{sprite_id}: visible_height must be between 0.2 and 1")
+        manifest["visibleHeight"] = visible
     (output_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )

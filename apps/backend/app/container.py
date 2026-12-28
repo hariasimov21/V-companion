@@ -86,6 +86,7 @@ def build_container(settings: Settings, provider: AIProvider | None = None) -> A
             else None
         ),
         memory_batch=settings.memory_batch_messages,
+        memory_max_tokens=settings.long_term_memory_max_tokens,
         speech=speech,
         web_search=web_search,
     )

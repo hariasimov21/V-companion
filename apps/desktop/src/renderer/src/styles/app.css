@@ -36,6 +36,11 @@ body {
   z-index: 1;
 }
 
+/* The status bar's popovers (audio settings) must open above the chat and avatar. */
+.app > .status-bar {
+  z-index: 2;
+}
+
 /* --- Background scene (only for characters with one) ------------------------ */
 /* Performance: the image is painted once; everything that moves only changes transform or
    opacity, which the GPU composites without repainting. No filters or blend modes. */
@@ -877,6 +882,27 @@ body {
   max-width: 100%;
 }
 
+.sprite-avatar__canvas {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 100%;
+}
+
+/* Framed sprite (avatar.yaml visible_height): only the bottom edge is cut, with a soft fade.
+   The 48px of room (FRAME_PAD in SpriteAvatar) keeps tilting gestures from being clipped. */
+.sprite-avatar__frame {
+  position: absolute;
+  inset: -48px -48px 0;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 80px), transparent);
+}
+
+.sprite-avatar__frame > .sprite-avatar__canvas {
+  top: 48px;
+  left: 48px;
+  right: 48px;
+}
+
 .sprite-avatar__motion,
 .sprite-avatar__breath,
 .sprite-avatar__body {
@@ -905,6 +931,8 @@ body {
 .touch-layer__bubble {
   position: absolute;
   bottom: 6%;
+  /* A framed sprite hides its lower part: lift the bubble above the cut and its fade. */
+  bottom: calc(var(--sprite-hidden, 0) * 100% + 6% + min(var(--sprite-hidden, 0) * 1000px, 90px));
   left: 50%;
   width: max-content;
   max-width: min(92%, 340px);

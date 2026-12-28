@@ -160,10 +160,14 @@ def test_render_memory_lists_facts_and_summary() -> None:
 def test_sqlite_long_term_memory_round_trip_and_clear(tmp_path: Path) -> None:
     for store in (SqliteConversationStore(tmp_path / "m.sqlite3"), InMemoryConversationStore()):
         store.add("akari", [ChatMessage(role="user", content=str(i)) for i in range(5)])
-        older = store.older_than_recent("akari", keep_recent=2, after_id=0)
+        ids = [m.id for m in store.recent_stored("akari", 10)]
+        older = store.between("akari", 0, ids[3], limit=10)
         assert [m.message.content for m in older] == ["0", "1", "2"]
-        after = store.older_than_recent("akari", keep_recent=2, after_id=older[0].id)
+        after = store.between("akari", older[0].id, ids[3], limit=10)
         assert [m.message.content for m in after] == ["1", "2"]
+        assert [m.message.content for m in store.between("akari", 0, None, limit=2)] == ["0", "1"]
+        newest = store.between("akari", 0, None, limit=2, newest=True)
+        assert [m.message.content for m in newest] == ["3", "4"]
 
         store.save_long_term("akari", LongTermMemory(["Se llama José."], "Resumen.", older[-1].id))
         assert store.get_long_term("akari") == LongTermMemory(
@@ -174,3 +178,41 @@ def test_sqlite_long_term_memory_round_trip_and_clear(tmp_path: Path) -> None:
         store.clear("akari")
         assert store.get_long_term("akari").is_empty
         store.close()
+
+
+def test_consolidation_commit_is_checked_and_logged(tmp_path: Path) -> None:
+    for store in (SqliteConversationStore(tmp_path / "c.sqlite3"), InMemoryConversationStore()):
+        store.add("akari", [ChatMessage(role="user", content=str(i)) for i in range(4)])
+        first, second, third, _ = (m.id for m in store.recent_stored("akari", 4))
+        update = LongTermMemory(["Se llama José."], "", second)
+        assert store.commit_consolidation("akari", update, 0, first)
+        # A second writer that still believed nothing was covered is rejected, not merged.
+        stale = LongTermMemory(["Otra cosa."], "", third)
+        assert not store.commit_consolidation("akari", stale, 0, first)
+        assert store.get_long_term("akari") == update
+        store.record_consolidation_failure("akari", third, third, "down")
+
+        log = store.consolidation_log("akari", 10)
+        assert [(r.first_id, r.last_id, r.status) for r in log] == [
+            (first, second, "done"),
+            (first, third, "stale"),
+            (third, third, "failed"),
+        ]
+        assert log[-1].error == "down"
+        # The conversation itself is never touched by memory updates.
+        assert [m.content for m in store.recent("akari", 10)] == ["0", "1", "2", "3"]
+
+        store.clear("akari")
+        assert store.consolidation_log("akari", 10) == []
+        store.close()
+
+
+def test_consolidation_log_survives_a_restart(tmp_path: Path) -> None:
+    path = tmp_path / "r.sqlite3"
+    store = SqliteConversationStore(path)
+    store.add("mimi", [ChatMessage(role="user", content="hola")])
+    store.record_consolidation_failure("mimi", 1, 1, "timeout")
+    store.close()
+    reopened = SqliteConversationStore(path)
+    assert [r.status for r in reopened.consolidation_log("mimi", 5)] == ["failed"]
+    reopened.close()

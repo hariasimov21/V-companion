@@ -45,6 +45,13 @@ describe('parseSpriteManifest', () => {
     expect(manifest.kind).toBe('layered')
   })
 
+  it('accepts a framing between 0.2 and 1 and rejects anything else', () => {
+    expect(parseSpriteManifest({ ...validManifest, visibleHeight: 0.68 })?.visibleHeight).toBe(0.68)
+    for (const visibleHeight of [0.1, 1.2, '0.7']) {
+      expect(parseSpriteManifest({ ...validManifest, visibleHeight })).toBeNull()
+    }
+  })
+
   it('accepts a static manifest without face layers', () => {
     expect(parseSpriteManifest(staticManifest)?.kind).toBe('static')
   })

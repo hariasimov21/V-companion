@@ -17,6 +17,8 @@ import type { SpriteAssets, SpriteLayers } from './spriteAssets'
 
 /** Lip-sync level above which the open-mouth layer is shown. */
 const MOUTH_OPEN_THRESHOLD = 0.35
+/** Room around a framed sprite (px, as in app.css) so tilting gestures are not clipped. */
+const FRAME_PAD = 48
 
 interface SpriteAvatarProps {
   controller: ObservableAvatarController
@@ -34,11 +36,20 @@ export function SpriteAvatar({ controller, assets, children }: SpriteAvatarProps
   // Without a mouth layer, a gentle bob is the only cue that the character is talking.
   const bobbing = !layered && snapshot.speaking
 
-  return (
-    <div
-      className="sprite-avatar"
-      style={{ aspectRatio: `${canvas.width} / ${canvas.height}` }}
-    >
+  // A framed sprite shows only its top part: the box has the visible proportions and the
+  // full-size canvas (layers, touch zones) overflows below it, faded out and clipped.
+  const visible = assets.manifest.visibleHeight ?? 1
+  const framed = visible < 1
+  // --sprite-hidden lets overlays (the touch bubble) sit inside the visible part.
+  const canvasStyle = framed
+    ? ({
+        height: `calc((100% - ${FRAME_PAD}px) / ${visible})`,
+        '--sprite-hidden': String(1 - visible),
+      } as CSSProperties)
+    : undefined
+
+  const content = (
+    <div className="sprite-avatar__canvas" style={canvasStyle}>
       <div
         ref={motionRef}
         className="sprite-avatar__motion"
@@ -55,6 +66,15 @@ export function SpriteAvatar({ controller, assets, children }: SpriteAvatarProps
         </div>
       </div>
       {children}
+    </div>
+  )
+
+  return (
+    <div
+      className="sprite-avatar"
+      style={{ aspectRatio: `${canvas.width} / ${canvas.height * visible}` }}
+    >
+      {framed ? <div className="sprite-avatar__frame">{content}</div> : content}
     </div>
   )
 }

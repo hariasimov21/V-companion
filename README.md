@@ -111,18 +111,24 @@ Todas en `.env` en la raíz (ver `.env.example`). El backend las lee solo a trav
 | `LOG_LEVEL` | `INFO` | `DEBUG` muestra transiciones de estado |
 | `CHARACTERS_DIR` | `characters` | Carpeta de personajes, relativa a la raíz del repo |
 | `DEFAULT_CHARACTER` | `akari` | Personaje con el que arranca la app (nombre de su carpeta) |
-| `SHORT_TERM_MEMORY_SIZE` | `30` | Mensajes recientes del personaje activo enviados como contexto |
+| `SHORT_TERM_MEMORY_SIZE` | `30` | Máximo de mensajes recientes considerados en cada turno (van menos si no caben en `OLLAMA_NUM_CTX`) |
 | `TTS_URL` | `http://127.0.0.1:8010` | Servicio de voz local (`make tts`). Sin él, solo texto |
 | `VOICE_ENABLED` | `true` | Estado inicial del botón de voz; lo que elijas en la app se recuerda |
 | `MEMORY_PERSIST` | `true` | Guarda las conversaciones en disco (`false` = solo en RAM) |
 | `MEMORY_DB` | `data/memory.sqlite3` | Archivo SQLite de conversaciones (ignorado por git) |
 | `LONG_TERM_MEMORY_ENABLED` | `true` | Memoria a largo plazo (datos tuyos + resumen) |
-| `MEMORY_BATCH_MESSAGES` | `20` | Mensajes que se resumen en cada actualización de esa memoria |
+| `MEMORY_BATCH_MESSAGES` | `6` | Mínimo de mensajes que salieron (o están por salir) del prompt para actualizar esa memoria |
+| `LONG_TERM_MEMORY_MAX_TOKENS` | `1000` | Tope de tokens de esa memoria en el prompt; baja sola si la ventana es justa. Por personaje: `memory: {max_tokens: N}` en `character.yaml` |
 | `PRIVACY_MICROPHONE_ENABLED` | `false` | Permite hablarle por micrófono (pulsar para hablar). Apagado, el backend no transcribe nada |
 | `PRIVACY_CAMERA_ENABLED` | `false` | |
 | `PRIVACY_REMOTE_VISION_ENABLED` | `false` | |
 | `PRIVACY_WEB_SEARCH_ENABLED` | `false` | Permite que el personaje busque en internet (ver *Búsqueda en internet*) |
 | `SEARXNG_URL` | `http://127.0.0.1:8888` | Buscador local (`make search`) |
+| `PRIVACY_CLOUD_AI_ENABLED` | `false` | Ofrece modelos Claude en el selector (ver *Modelos en la nube*) |
+| `ANTHROPIC_API_KEY` | — | Clave de Claude; vacía = `ant auth login` o la variable de entorno |
+| `ANTHROPIC_MODELS` | `claude-opus-5-6,claude-sonnet-5-6,claude-haiku-5-5` | Modelos Claude del selector |
+| `ANTHROPIC_EFFORT` | `low` | Cuánto piensa: `low` (rápido y barato), `medium`, `high` |
+| `CLOUD_CONTEXT_TOKENS` | `32768` | Tope de tokens por mensaje enviado a la nube (limita el costo) |
 | `VITE_BACKEND_WS_URL` | `ws://127.0.0.1:8000/ws` | URL del backend para el frontend |
 | `VITE_AVATAR_RENDERER` | `sprite` | `sprite` o `placeholder` (un personaje sin sprites usa el placeholder) |
 
@@ -234,6 +240,25 @@ salen a internet (a Google, Bing, DuckDuckGo… a través de SearXNG), pero solo
 Seguridad: el texto de las páginas se trata como datos, nunca como instrucciones, y nada de
 lo que traen se ejecuta. El backend solo lee páginas públicas: nunca direcciones de tu PC ni
 de tu red local (ni siquiera tras una redirección). Para pararlo: `make search-stop`.
+
+## Modelos en la nube (opcional)
+
+Todo funciona en local por defecto. Si quieres comparar con Claude, puedes sumar sus modelos
+al selector de modelos, junto a los de Ollama:
+
+1. Consigue acceso: `ant auth login` (inicio de sesión en el navegador con tu cuenta de
+   Claude Console) o una clave de API de https://platform.claude.com en `ANTHROPIC_API_KEY`
+   de tu `.env` (nunca en el código).
+2. Pon `PRIVACY_CLOUD_AI_ENABLED=true` en tu `.env` y reinicia (`make dev WEB=1`).
+3. Elige un modelo `claude-…` en el selector. El indicador pasa a **AI: anthropic (remote)**.
+
+Mientras un modelo Claude está elegido, **la conversación, el prompt del personaje y sus
+recuerdos se envían a Anthropic**, y cada mensaje se cobra por tokens. Eso incluye las
+actualizaciones de memoria y los mensajes por iniciativa propia. El prompt del personaje se
+guarda en la caché de Anthropic para abaratar los mensajes siguientes. Al volver a un modelo
+local no se envía nada más. Al elegir Claude, el modelo local se descarga de la GPU. Si Claude
+rechaza un mensaje, Anthropic lo reintenta con otro modelo suyo (*fallback*), y si también lo
+rechaza, ves un error. La visión de imágenes siempre se queda en local.
 
 ## Tocar al personaje
 
@@ -361,13 +386,16 @@ retoma la suya donde la dejaste y nunca ve la de los demás. Las conversaciones 
 último personaje elegido se guardan en `data/memory.sqlite3`, así que sobreviven a
 reinicios.
 
-**Memoria a largo plazo.** Al modelo solo le llegan los últimos `SHORT_TERM_MEMORY_SIZE`
-mensajes. Justo antes de que un bloque de `MEMORY_BATCH_MESSAGES` salga de esa ventana, el
-backend pide al modelo (en segundo plano, sin hacerte esperar) que actualice la memoria del
-personaje: una lista de datos tuyos que vale la pena recordar (nombre, mascotas, trabajo,
-planes…) y un resumen de lo hablado. Esa memoria va en cada turno junto a la personalidad,
-así que recuerda lo importante aunque la conversación tenga cientos de mensajes. Cada
-personaje tiene la suya.
+**Memoria a largo plazo.** Al modelo le llegan los mensajes recientes que caben en la
+ventana de contexto (como mucho `SHORT_TERM_MEMORY_SIZE`). Lo que el próximo turno ya no va a
+poder enviar se resume antes de que salga: el backend pide al modelo (en segundo plano, sin
+hacerte esperar) que actualice la memoria del personaje, una lista de datos tuyos que vale la
+pena recordar (nombre, mascotas, trabajo, planes…) y un resumen de lo hablado. Mientras esa
+actualización no llega, las últimas líneas que quedaron fuera van resumidas en el prompt, así
+que no hay un hueco entre lo que ve y lo que recuerda. La memoria va en cada turno junto a la
+personalidad, con un tamaño que se adapta a la ventana y al largo de la personalidad. Si una
+actualización falla no se pierde nada: esos mensajes quedan pendientes y se reintenta más
+tarde. Cada personaje tiene la suya.
 
 El botón **Olvidar conversación** (bajo el selector, pide confirmación) borra
 la del personaje activo y su memoria a largo plazo; para borrar todas, cierra el backend y elimina ese archivo.
@@ -422,6 +450,9 @@ sprites de cada personaje se llama igual que su carpeta.
   fondo, recorta al personaje y reduce el tamaño. Las imágenes con transparencia se
   aplanan sobre blanco antes de quitar el fondo. Para arte muy alto (cuerpo entero),
   `max_aspect: 2.0` recorta por abajo.
+- **Encuadre** (cualquier modo): `visible_height: 0.68` muestra solo la parte de arriba de la
+  figura (aquí, hasta los muslos), con un difuminado abajo. La imagen no se recorta: las capas
+  de la cara y las zonas de toque siguen en su sitio.
 - **Modo layered** (ver `characters/akari/avatar.yaml`): además `blink`, `mouth_open`,
   `expressions` y `regions`. Todas las imágenes deben tener el mismo tamaño y pose; solo
   cambia la cara. Genéralas con *inpainting* sobre la imagen base (máscara solo en la
@@ -487,6 +518,7 @@ los personajes, micrófono y manos libres.
 - [x] FastAPI + WebSocket con protocolo tipado (Pydantic ↔ TypeScript) y fixtures compartidas
 - [x] `AIProvider` + `MockAIProvider`; selección por `.env`
 - [x] `OllamaProvider` (modelos locales): structured outputs, historial de conversación, precarga del modelo, reintento ante respuestas vacías, errores claros
+- [x] Claude en la nube opcional (`PRIVACY_CLOUD_AI_ENABLED`, apagado por defecto), elegible en el selector de modelos
 - [ ] `OpenAIProvider` (stub por ahora)
 - [x] Respuestas estructuradas validadas con valores seguros por defecto
 - [x] `CharacterService`: system prompt generado desde `character.yaml`

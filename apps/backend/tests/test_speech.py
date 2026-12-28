@@ -8,7 +8,6 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from app.ai.base import AIProvider, ChatContext
 from app.ai.providers.mock import MockAIProvider
 from app.character.config import load_character_config
 from app.character.registry import Character
@@ -254,43 +253,6 @@ async def test_reply_announces_voice_and_user_message_interrupts(
     first_id = message.utterance_id  # type: ignore[attr-defined]
     assert SpeechEnd(utterance_id=first_id, ok=False) in publisher.of(SpeechEnd)
     await speech.aclose()
-
-
-class WindowedProvider(MockAIProvider):
-    def __init__(self, window: int) -> None:
-        super().__init__(0)
-        self.window = window
-        self.seen: list[ChatContext] = []
-
-    @property
-    def context_window(self) -> int | None:
-        return self.window
-
-    async def chat(self, context: ChatContext) -> str:
-        self.seen.append(context)
-        return await super().chat(context)
-
-
-@pytest.mark.anyio
-async def test_history_is_trimmed_to_fit_the_context_window(character_file: Path) -> None:
-    store = InMemoryConversationStore()
-    provider: AIProvider = WindowedProvider(window=2500)
-    service = ConversationService(
-        provider=provider,
-        character=Character("testy", CharacterService(load_character_config(character_file))),
-        store=store,
-        state=CharacterStateStore(),
-        publisher=RecordingPublisher(),
-        timeout_seconds=5,
-        context_messages=100,
-    )
-    for i in range(30):
-        await service.handle_user_message(f"mensaje número {i}: " + "bla " * 40)
-        await service.finish_speaking()
-    last = provider.seen[-1]  # type: ignore[attr-defined]
-    assert len(last.messages) < 59  # older turns were dropped...
-    assert last.messages[-1].content.startswith("mensaje número 29")  # ...never the new one
-    assert last.messages[-2].role == "assistant"  # and the most recent ones are kept
 
 
 @pytest.mark.anyio

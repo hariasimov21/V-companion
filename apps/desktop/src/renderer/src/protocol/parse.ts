@@ -109,7 +109,11 @@ const validators: Record<ServerEvent['type'], (data: JsonObject) => boolean> = {
     isHistory(d['history']) &&
     isTouchZones(d['touch_zones']),
   conversation_cleared: (d) => isString(d['character_id']),
-  model_changed: (d) => isString(d['model']) && isBoolean(d['loading']),
+  model_changed: (d) =>
+    isString(d['model']) &&
+    isBoolean(d['loading']) &&
+    (d['provider'] === undefined || isString(d['provider'])) &&
+    (d['remote'] === undefined || isBoolean(d['remote'])),
   state_changed: (d) => isPhase(d['state']),
   assistant_message: (d) =>
     isString(d['text']) &&

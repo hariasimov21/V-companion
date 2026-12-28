@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from app.ai.base import AIProvider, ChatContext, ImageInput
+from app.ai.base import AIProvider, ChatContext, ChatResult, ImageInput
 from app.core.errors import AIProviderError, AITimeoutError
 from app.core.logging import get_logger
 
@@ -107,6 +107,11 @@ class OllamaProvider(AIProvider):
             log.warning("Could not unload model", extra={"fields": {"error": exc.message}})
 
     async def chat(self, context: ChatContext) -> str:
+        return (await self.chat_with_usage(context)).text
+
+    async def chat_with_usage(self, context: ChatContext) -> ChatResult:
+        """`prompt_eval_count` is the real templated prompt size; Ollama reports it in full
+        even when most of the prompt came from its cache."""
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": context.system_prompt},
             *({"role": m.role, "content": m.content} for m in context.messages),
@@ -116,7 +121,7 @@ class OllamaProvider(AIProvider):
     async def analyze_image(self, image: ImageInput, prompt: str) -> str:
         encoded = base64.b64encode(image.data).decode("ascii")
         messages = [{"role": "user", "content": prompt, "images": [encoded]}]
-        return await self._post_chat(messages, response_format=None)
+        return (await self._post_chat(messages, response_format=None)).text
 
     async def warm_up(self) -> None:
         """An empty chat request makes Ollama load the model into memory."""
@@ -139,7 +144,7 @@ class OllamaProvider(AIProvider):
 
     async def _post_chat(
         self, messages: list[dict[str, Any]], response_format: dict[str, Any] | None
-    ) -> str:
+    ) -> ChatResult:
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
@@ -154,9 +159,13 @@ class OllamaProvider(AIProvider):
             payload["think"] = think
 
         for attempt in range(1 + EMPTY_REPLY_RETRIES):
-            content = _extract_content(await self._request(payload))
+            data = await self._request(payload)
+            content = _extract_content(data)
             if content.strip():
-                return content
+                count = data.get("prompt_eval_count")
+                return ChatResult(
+                    text=content, prompt_tokens=count if isinstance(count, int) else None
+                )
             log.warning("Empty reply from model", extra={"fields": {"attempt": attempt + 1}})
         raise AIProviderError("The model returned an empty reply")
 

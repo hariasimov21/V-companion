@@ -8,6 +8,7 @@ import itertools
 import json
 import sqlite3
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,7 +38,22 @@ CREATE TABLE IF NOT EXISTS long_term_memory (
     covered_until INTEGER NOT NULL,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS memory_consolidations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id TEXT NOT NULL,
+    first_message_id INTEGER NOT NULL,
+    last_message_id INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('done', 'failed', 'stale')),
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS consolidations_by_character
+    ON memory_consolidations (character_id, id);
 """
+
+# Rows kept in memory_consolidations per character (it only holds ids and short errors).
+CONSOLIDATION_LOG_LIMIT = 200
+ConsolidationStatus = Literal["done", "failed", "stale"]
 
 
 @dataclass(frozen=True)
@@ -60,6 +76,19 @@ class LongTermMemory:
         return not self.facts and not self.summary
 
 
+@dataclass(frozen=True)
+class ConsolidationRecord:
+    """One attempt at folding messages first_id..last_id into long-term memory.
+
+    Messages with id <= LongTermMemory.covered_until are consolidated; later ones are
+    pending. This log only records what happened, the watermark is the source of truth."""
+
+    first_id: int
+    last_id: int
+    status: ConsolidationStatus
+    error: str = ""
+
+
 class ConversationStore(Protocol):
     def recent(self, character_id: str, limit: int) -> list[ChatMessage]:
         """The last `limit` messages of that character, oldest first."""
@@ -67,15 +96,40 @@ class ConversationStore(Protocol):
 
     def add(self, character_id: str, messages: list[ChatMessage]) -> None: ...
 
-    def older_than_recent(
-        self, character_id: str, keep_recent: int, after_id: int
+    def recent_stored(self, character_id: str, limit: int) -> list[StoredMessage]:
+        """Like `recent`, with the store ids."""
+        ...
+
+    def between(
+        self,
+        character_id: str,
+        after_id: int,
+        before_id: int | None,
+        limit: int,
+        newest: bool = False,
     ) -> list[StoredMessage]:
-        """Messages with id > after_id, excluding the newest `keep_recent`, oldest first."""
+        """Messages with after_id < id < before_id (None: no upper bound), oldest first.
+        At most `limit` of them: the oldest ones, or the newest ones if `newest`."""
         ...
 
     def get_long_term(self, character_id: str) -> LongTermMemory: ...
 
     def save_long_term(self, character_id: str, memory: LongTermMemory) -> None: ...
+
+    def commit_consolidation(
+        self, character_id: str, memory: LongTermMemory, expected_covered_until: int, first_id: int
+    ) -> bool:
+        """Saves `memory` only if the stored one still covers up to `expected_covered_until`
+        (False otherwise: someone else updated or cleared it meanwhile). Logged either way."""
+        ...
+
+    def record_consolidation_failure(
+        self, character_id: str, first_id: int, last_id: int, error: str
+    ) -> None: ...
+
+    def consolidation_log(self, character_id: str, limit: int) -> list[ConsolidationRecord]:
+        """The latest attempts, oldest first."""
+        ...
 
     def clear(self, character_id: str) -> None:
         """Forgets the conversation and the long-term memory of that character."""
@@ -119,21 +173,37 @@ class InMemoryConversationStore:
         self._long_term: dict[str, LongTermMemory] = {}
         self._app_values: dict[str, str] = {}
         self._last_user: dict[str, datetime] = {}
+        self._log: defaultdict[str, deque[ConsolidationRecord]] = defaultdict(
+            lambda: deque(maxlen=CONSOLIDATION_LOG_LIMIT)
+        )
 
     def recent(self, character_id: str, limit: int) -> list[ChatMessage]:
-        return [m.message for m in list(self._messages[character_id])[-limit:]]
+        return [m.message for m in self.recent_stored(character_id, limit)]
+
+    def recent_stored(self, character_id: str, limit: int) -> list[StoredMessage]:
+        return list(self._messages[character_id])[-limit:] if limit > 0 else []
 
     def add(self, character_id: str, messages: list[ChatMessage]) -> None:
         self._messages[character_id].extend(StoredMessage(next(self._ids), m) for m in messages)
         if any(m.role == "user" for m in messages):
             self._last_user[character_id] = datetime.now(UTC)
 
-    def older_than_recent(
-        self, character_id: str, keep_recent: int, after_id: int
+    def between(
+        self,
+        character_id: str,
+        after_id: int,
+        before_id: int | None,
+        limit: int,
+        newest: bool = False,
     ) -> list[StoredMessage]:
-        stored = list(self._messages[character_id])
-        older = stored[: max(len(stored) - keep_recent, 0)]
-        return [m for m in older if m.id > after_id]
+        found = [
+            m
+            for m in self._messages[character_id]
+            if m.id > after_id and (before_id is None or m.id < before_id)
+        ]
+        if limit <= 0:
+            return []
+        return found[-limit:] if newest else found[:limit]
 
     def get_long_term(self, character_id: str) -> LongTermMemory:
         return self._long_term.get(character_id, LongTermMemory())
@@ -141,10 +211,33 @@ class InMemoryConversationStore:
     def save_long_term(self, character_id: str, memory: LongTermMemory) -> None:
         self._long_term[character_id] = memory
 
+    def commit_consolidation(
+        self, character_id: str, memory: LongTermMemory, expected_covered_until: int, first_id: int
+    ) -> bool:
+        current = self.get_long_term(character_id).covered_until
+        ok = current == expected_covered_until
+        if ok:
+            self._long_term[character_id] = memory
+        self._log[character_id].append(
+            ConsolidationRecord(first_id, memory.covered_until, "done" if ok else "stale")
+        )
+        return ok
+
+    def record_consolidation_failure(
+        self, character_id: str, first_id: int, last_id: int, error: str
+    ) -> None:
+        self._log[character_id].append(
+            ConsolidationRecord(first_id, last_id, "failed", error[:500])
+        )
+
+    def consolidation_log(self, character_id: str, limit: int) -> list[ConsolidationRecord]:
+        return list(self._log[character_id])[-limit:]
+
     def clear(self, character_id: str) -> None:
         self._messages.pop(character_id, None)
         self._last_user.pop(character_id, None)
         self._long_term.pop(character_id, None)
+        self._log.pop(character_id, None)
 
     def get_active_character(self) -> str | None:
         return self._app_values.get("active_character")
@@ -197,13 +290,15 @@ class SqliteConversationStore:
         self._db.executescript(_SCHEMA)
 
     def recent(self, character_id: str, limit: int) -> list[ChatMessage]:
+        return [m.message for m in self.recent_stored(character_id, limit)]
+
+    def recent_stored(self, character_id: str, limit: int) -> list[StoredMessage]:
         rows = self._db.execute(
-            "SELECT role, content FROM messages WHERE character_id = ? ORDER BY id DESC LIMIT ?",
+            "SELECT id, role, content FROM messages WHERE character_id = ? "
+            "ORDER BY id DESC LIMIT ?",
             (character_id, limit),
         ).fetchall()
-        return [
-            ChatMessage(role=cast(Role, role), content=content) for role, content in reversed(rows)
-        ]
+        return _stored(reversed(rows))
 
     def add(self, character_id: str, messages: list[ChatMessage]) -> None:
         with self._db:
@@ -212,20 +307,21 @@ class SqliteConversationStore:
                 [(character_id, m.role, m.content) for m in messages],
             )
 
-    def older_than_recent(
-        self, character_id: str, keep_recent: int, after_id: int
+    def between(
+        self,
+        character_id: str,
+        after_id: int,
+        before_id: int | None,
+        limit: int,
+        newest: bool = False,
     ) -> list[StoredMessage]:
         rows = self._db.execute(
             "SELECT id, role, content FROM messages "
-            "WHERE character_id = ? AND id > ? AND id NOT IN ("
-            "  SELECT id FROM messages WHERE character_id = ? ORDER BY id DESC LIMIT ?"
-            ") ORDER BY id",
-            (character_id, after_id, character_id, keep_recent),
+            "WHERE character_id = ? AND id > ? AND (? IS NULL OR id < ?) "
+            f"ORDER BY id {'DESC' if newest else 'ASC'} LIMIT ?",
+            (character_id, after_id, before_id, before_id, limit),
         ).fetchall()
-        return [
-            StoredMessage(id, ChatMessage(role=cast(Role, role), content=content))
-            for id, role, content in rows
-        ]
+        return _stored(reversed(rows) if newest else rows)
 
     def get_long_term(self, character_id: str) -> LongTermMemory:
         row = self._db.execute(
@@ -239,23 +335,79 @@ class SqliteConversationStore:
 
     def save_long_term(self, character_id: str, memory: LongTermMemory) -> None:
         with self._db:
-            self._db.execute(
-                "INSERT INTO long_term_memory (character_id, facts, summary, covered_until) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT (character_id) DO UPDATE SET "
-                "facts = excluded.facts, summary = excluded.summary, "
-                "covered_until = excluded.covered_until, updated_at = CURRENT_TIMESTAMP",
-                (
-                    character_id,
-                    json.dumps(memory.facts, ensure_ascii=False),
-                    memory.summary,
-                    memory.covered_until,
-                ),
+            self._upsert_long_term(character_id, memory)
+
+    def _upsert_long_term(self, character_id: str, memory: LongTermMemory) -> None:
+        self._db.execute(
+            "INSERT INTO long_term_memory (character_id, facts, summary, covered_until) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT (character_id) DO UPDATE SET "
+            "facts = excluded.facts, summary = excluded.summary, "
+            "covered_until = excluded.covered_until, updated_at = CURRENT_TIMESTAMP",
+            (
+                character_id,
+                json.dumps(memory.facts, ensure_ascii=False),
+                memory.summary,
+                memory.covered_until,
+            ),
+        )
+
+    def commit_consolidation(
+        self, character_id: str, memory: LongTermMemory, expected_covered_until: int, first_id: int
+    ) -> bool:
+        # One transaction: the check, the write and the log line happen together or not at all.
+        with self._db:
+            row = self._db.execute(
+                "SELECT covered_until FROM long_term_memory WHERE character_id = ?",
+                (character_id,),
+            ).fetchone()
+            ok = (row[0] if row else 0) == expected_covered_until
+            if ok:
+                self._upsert_long_term(character_id, memory)
+            self._log_consolidation(
+                character_id, first_id, memory.covered_until, "done" if ok else "stale", ""
             )
+        return ok
+
+    def record_consolidation_failure(
+        self, character_id: str, first_id: int, last_id: int, error: str
+    ) -> None:
+        with self._db:
+            self._log_consolidation(character_id, first_id, last_id, "failed", error[:500])
+
+    def consolidation_log(self, character_id: str, limit: int) -> list[ConsolidationRecord]:
+        rows = self._db.execute(
+            "SELECT first_message_id, last_message_id, status, error FROM memory_consolidations "
+            "WHERE character_id = ? ORDER BY id DESC LIMIT ?",
+            (character_id, limit),
+        ).fetchall()
+        return [
+            ConsolidationRecord(first, last, cast(ConsolidationStatus, status), error)
+            for first, last, status, error in reversed(rows)
+        ]
+
+    def _log_consolidation(
+        self, character_id: str, first_id: int, last_id: int, status: str, error: str
+    ) -> None:
+        self._db.execute(
+            "INSERT INTO memory_consolidations "
+            "(character_id, first_message_id, last_message_id, status, error) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (character_id, first_id, last_id, status, error),
+        )
+        self._db.execute(
+            "DELETE FROM memory_consolidations WHERE character_id = ? AND id NOT IN ("
+            "  SELECT id FROM memory_consolidations WHERE character_id = ? "
+            "  ORDER BY id DESC LIMIT ?)",
+            (character_id, character_id, CONSOLIDATION_LOG_LIMIT),
+        )
 
     def clear(self, character_id: str) -> None:
         with self._db:
             self._db.execute("DELETE FROM messages WHERE character_id = ?", (character_id,))
             self._db.execute("DELETE FROM long_term_memory WHERE character_id = ?", (character_id,))
+            self._db.execute(
+                "DELETE FROM memory_consolidations WHERE character_id = ?", (character_id,)
+            )
 
     def get_active_character(self) -> str | None:
         return self._get_value("active_character")
@@ -312,3 +464,10 @@ class SqliteConversationStore:
 
     def close(self) -> None:
         self._db.close()
+
+
+def _stored(rows: Iterable[tuple[int, str, str]]) -> list[StoredMessage]:
+    return [
+        StoredMessage(id, ChatMessage(role=cast(Role, role), content=content))
+        for id, role, content in rows
+    ]

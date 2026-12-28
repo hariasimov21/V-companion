@@ -10,6 +10,8 @@ dependencies = [
     "pydantic-settings>=2.4",
     "pyyaml>=6.0",
     "httpx>=0.27",
+    # Optional cloud models (PRIVACY_CLOUD_AI_ENABLED); never imported while it is off.
+    "anthropic>=2.25,<3",
 ]
 
 [project.optional-dependencies]
